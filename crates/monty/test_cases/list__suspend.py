@@ -100,7 +100,7 @@ class Pair:
         yield add_ints(3, 4)
 
 
-assert dict([Pair()]) == {'inner': 7}
+assert dict([('first', 1), Pair(), ('last', 3)]) == {'first': 1, 'inner': 7, 'last': 3}
 
 assert bytes(Source()) == b'\x01\x02\x03'
 events = []
