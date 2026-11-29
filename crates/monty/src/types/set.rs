@@ -815,7 +815,7 @@ impl Set {
         // Unknown iterables use a frame to hash each item before advancing to the next.
         match value {
             None => Ok(CallResult::Value(Value::allocate(Self::new(), vm.heap))),
-            Some(v) if v.py_type(vm).native().is_some_and(Type::is_sync_iterable) => {
+            Some(v) if v.is_sync_iterable(vm.heap) => {
                 let set = Self::from_iterable(v, vm)?;
                 Ok(CallResult::Value(Value::allocate(set, vm.heap)))
             }
@@ -856,8 +856,10 @@ impl Set {
         // colliding `__eq__` that raises — so the half-built set rides in a
         // guard until it is handed back whole.
         let mut set_guard = DropGuard::new(Self::with_capacity(capacity), vm);
-        loop {
+        for index in 0.. {
             let (set, vm) = set_guard.as_parts_mut();
+            // A source can keep yielding the same item without growing the set.
+            vm.heap.tracker.check_memory_time_every(index)?;
             let Some(item) = iterator.py_next(vm)? else {
                 break;
             };
@@ -1370,7 +1372,7 @@ impl FrozenSet {
         match value {
             Some(v @ Value::Ref(id)) if matches!(vm.heap.get(id), HeapData::FrozenSet(_)) => Ok(CallResult::Value(v)),
             None => Ok(CallResult::Value(Value::allocate(Self::new(), vm.heap))),
-            Some(v) if v.py_type(vm).native().is_some_and(Type::is_sync_iterable) => {
+            Some(v) if v.is_sync_iterable(vm.heap) => {
                 let set = Set::from_iterable(v, vm)?;
                 Ok(CallResult::Value(Value::allocate(Self::from_set(set), vm.heap)))
             }

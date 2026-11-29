@@ -135,7 +135,7 @@ impl Tuple {
             }
             // Named tuples still need conversion to a plain tuple.
             Some(v @ Value::Ref(id)) if matches!(vm.heap.get(id), HeapData::Tuple(_)) => Ok(CallResult::Value(v)),
-            Some(v) if v.py_type(vm).native().is_some_and(Type::is_sync_iterable) => {
+            Some(v) if v.is_sync_iterable(vm.heap) => {
                 let items = collect_owned_iterable(v, vm)?;
                 Ok(CallResult::Value(allocate_tuple(items, vm.heap)))
             }

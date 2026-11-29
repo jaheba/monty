@@ -205,9 +205,7 @@ impl Bytes {
                 // Non-iterables stay on the synchronous path for its bytes-specific TypeError.
                 if let Some(data) = try_bytes_from_size(source_val, vm)? {
                     data
-                } else if source_val.py_is_iterable(vm)
-                    && !source_val.py_type(vm).native().is_some_and(Type::is_sync_iterable)
-                {
+                } else if source_val.py_is_iterable(vm) && !source_val.is_sync_iterable(vm.heap) {
                     let source = source_val.clone_with_heap(vm.heap);
                     return vm.call_frozen_exact(
                         FrozenFunction::Bytes,

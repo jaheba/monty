@@ -110,7 +110,7 @@ pub(crate) fn counter_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallRe
     }
 
     // None contributes no counts, dicts supply counts directly, and known native iterables cannot suspend.
-    // All other sources need a frame so iteration can suspend between counting items.
+    // Keep the per-item path for other sources. The native path buffers inputs before hashing.
     if source.as_ref().is_some_and(|v| {
         !matches!(v, Value::None)
             && !v.py_type(vm).native().is_some_and(Type::is_sync_iterable)

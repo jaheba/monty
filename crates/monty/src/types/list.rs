@@ -280,9 +280,7 @@ impl List {
         // Known native iterables can be drained directly; other inputs may suspend during iteration.
         match value {
             None => Ok(CallResult::Value(Value::allocate(Self::new(Vec::new()), vm.heap))),
-            Some(v) if v.py_type(vm).native().is_some_and(Type::is_sync_iterable) => {
-                Self::collect_sync(v, vm).map(CallResult::Value)
-            }
+            Some(v) if v.is_sync_iterable(vm.heap) => Self::collect_sync(v, vm).map(CallResult::Value),
             Some(v) => vm.call_frozen_exact(FrozenFunction::List, [v]),
         }
     }
