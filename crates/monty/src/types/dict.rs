@@ -808,29 +808,15 @@ impl Dict {
     /// are interpreted as iterables of pairs.
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
-        // Synchronous path
-        // - No source argument.
-        // - A dict source supplies cached hashes.
-        // - A list or tuple of plain two-element tuples with string keys.
-        let Some(source) = source else {
-            return Self::init_sync_from_parts(vm, None, extras).map(CallResult::Value);
-        };
-        // Dict sources copy their cached hashes directly.
-        if source.get_as::<Self>(vm.heap).is_some() {
-            return Self::init_sync_from_parts(vm, Some(source), extras).map(CallResult::Value);
-        }
-
-        // A key callback could mutate the source during iteration.
         let mut input = DropGuard::new((source, extras), vm);
-        let ((source, _), vm) = input.as_parts();
-        let string_pairs = has_string_tuple_pairs(source, vm.heap)?;
-        let ((source, extras), vm) = input.into_parts();
-        if string_pairs {
-            return Self::init_sync_from_parts(vm, Some(source), extras).map(CallResult::Value);
+        let ((source, extras), vm) = input.as_parts_mut();
+        if let Some(value) = Self::try_init_sync(vm, source, extras)? {
+            return Ok(CallResult::Value(value));
         }
 
         // The Python frame can suspend while reading a pair or unpacking its items.
-        let mut source = DropGuard::new(source, vm);
+        let ((source, extras), vm) = input.into_parts();
+        let mut source = DropGuard::new(source.expect("fallback requires a source"), vm);
         let mut extra = DropGuard::new(Self::new(), source.ctx());
         let (dict, vm) = extra.as_parts_mut();
         dict_merge_from_kwargs(dict, extras, vm)?;
@@ -846,6 +832,29 @@ impl Dict {
                 Value::Builtin(Builtins::Type(Type::ValueError)),
             ],
         )
+    }
+
+    fn try_init_sync(
+        vm: &mut VM<'_>,
+        source: &mut Option<Value>,
+        extras: &mut KwargsValues,
+    ) -> RunResult<Option<Value>> {
+        // Synchronous path
+        // - No source argument.
+        // - A dict source supplies cached hashes.
+        // - A list or tuple of plain two-element tuples with string keys.
+        let eligible = match source.as_ref() {
+            None => true,
+            Some(value) if value.get_as::<Self>(vm.heap).is_some() => true,
+            // A key callback could mutate the source during iteration.
+            Some(value) => has_string_tuple_pairs(value, vm.heap)?,
+        };
+        if eligible {
+            let source = source.take();
+            let extras = mem::replace(extras, KwargsValues::Empty);
+            return Self::init_sync_from_parts(vm, source, extras).map(Some);
+        }
+        Ok(None)
     }
 
     /// Constructs a dict for callers that must finish synchronously.
