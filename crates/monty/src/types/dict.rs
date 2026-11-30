@@ -806,7 +806,7 @@ impl Dict {
     ///
     /// For now, only real `dict` values use mapping-copy semantics; other values
     /// are interpreted as iterables of pairs.
-    pub fn call_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
         let Some(source) = source else {
             return Self::init_from_parts(vm, None, extras).map(CallResult::Value);
@@ -820,12 +820,13 @@ impl Dict {
         // its keys cannot run Python. A key callback could mutate the source during iteration.
         let mut input = DropGuard::new((source, extras), vm);
         let ((source, _), vm) = input.as_parts();
-        let inline = has_string_tuple_pairs(source, vm.heap)?;
+        let string_pairs = has_string_tuple_pairs(source, vm.heap)?;
         let ((source, extras), vm) = input.into_parts();
-        if inline {
+        if string_pairs {
             return Self::init_from_parts(vm, Some(source), extras).map(CallResult::Value);
         }
 
+        // The Python frame can suspend while reading a pair or unpacking its items.
         let mut source = DropGuard::new(source, vm);
         let mut extra = DropGuard::new(Self::new(), source.ctx());
         let (dict, vm) = extra.as_parts_mut();
@@ -844,7 +845,8 @@ impl Dict {
         )
     }
 
-    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    /// Constructs a dict for callers that must finish synchronously.
+    pub(crate) fn init_sync(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
         Self::init_from_parts(vm, source, extras)
     }
