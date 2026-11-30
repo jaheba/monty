@@ -43,6 +43,8 @@ use crate::{
             TableWalk,
         },
         key_hash::dict_key_hash,
+        sequence::SequenceItems,
+        tuple::Tuple,
     },
     value::{EitherStr, VALUE_SIZE, Value, eq_bigint, eq_bytes, eq_f64, eq_i64, eq_str},
 };
@@ -805,16 +807,26 @@ impl Dict {
     /// For now, only real `dict` values use mapping-copy semantics; other values
     /// are interpreted as iterables of pairs.
     pub fn call_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-        // A non-dict source supplies pairs; either the source or an individual pair can suspend.
-        // Dict sources instead copy their cached hashes without iterating through Python.
-        let needs_frame = args
-            .first_positional()
-            .is_some_and(|source| source.get_as::<Self>(vm.heap).is_none());
-        if !needs_frame {
-            return Self::init(vm, args).map(CallResult::Value);
-        }
         let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
-        let mut source = DropGuard::new(source.expect("checked positional source"), vm);
+        let Some(source) = source else {
+            return Self::init_from_parts(vm, None, extras).map(CallResult::Value);
+        };
+        // Dict sources copy their cached hashes directly.
+        if source.get_as::<Self>(vm.heap).is_some() {
+            return Self::init_from_parts(vm, Some(source), extras).map(CallResult::Value);
+        }
+
+        // A sequence of native tuple pairs can stay in Rust when hashing and comparing
+        // its keys cannot run Python. A key callback could mutate the source during iteration.
+        let mut input = DropGuard::new((source, extras), vm);
+        let ((source, _), vm) = input.as_parts();
+        let inline = has_string_tuple_pairs(source, vm.heap)?;
+        let ((source, extras), vm) = input.into_parts();
+        if inline {
+            return Self::init_from_parts(vm, Some(source), extras).map(CallResult::Value);
+        }
+
+        let mut source = DropGuard::new(source, vm);
         let mut extra = DropGuard::new(Self::new(), source.ctx());
         let (dict, vm) = extra.as_parts_mut();
         dict_merge_from_kwargs(dict, extras, vm)?;
@@ -834,6 +846,10 @@ impl Dict {
 
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
+        Self::init_from_parts(vm, source, extras)
+    }
+
+    fn init_from_parts(vm: &mut VM<'_>, source: Option<Value>, extras: KwargsValues) -> RunResult<Value> {
         let dict = Self::new();
         let mut dict_guard = DropGuard::new(dict, vm);
 
@@ -1786,6 +1802,26 @@ pub(crate) fn check_pairs_into_fresh_dict(len: usize, vm: &VM<'_>) -> RunResult<
         .check_allocation(len.saturating_mul(2 * VALUE_SIZE + mem::size_of::<DictEntry>() + mem::size_of::<usize>()))?)
 }
 
+/// Checks the shape without advancing a source that may have to use the suspendable path.
+fn has_string_tuple_pairs(source: &Value, heap: &Heap) -> RunResult<bool> {
+    let Some(items) = SequenceItems::from_value(source, heap) else {
+        return Ok(false);
+    };
+    for (index, is_string_pair) in items
+        .map(|item| {
+            item.get_as::<Tuple>(heap)
+                .is_some_and(|pair| matches!(pair.as_slice(), [key, _] if key.is_str(heap)))
+        })
+        .enumerate()
+    {
+        heap.tracker.check_time_every(index)?;
+        if !is_string_pair {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Merges key-value pairs from an iterable of 2-item iterables.
 ///
 /// Each item from `iterable` is treated as `(key, value)`; see
@@ -1814,6 +1850,15 @@ fn dict_merge_from_iterable_pairs(dict: &mut Dict, iterable: Value, vm: &mut VM<
 /// the element's full length: an over-long item is drained to count it,
 /// polling the time limit as it goes.
 fn unpack_update_pair(item: Value, index: usize, vm: &mut VM<'_>) -> RunResult<(Value, Value)> {
+    if let Some(tuple) = item.get_as::<Tuple>(vm.heap) {
+        let result = match tuple.as_slice() {
+            [key, value] => Ok((key.clone_with_heap(vm.heap), value.clone_with_heap(vm.heap))),
+            items => Err(ExcType::value_error_update_sequence_length(index, items.len())),
+        };
+        item.drop_with(vm);
+        return result;
+    }
+
     let pair_iter = item.into_py_iter(vm)?.require_synchronous(vm)?;
     defer_drop!(pair_iter, vm);
     let mut pair_iter = pair_iter.read(vm);

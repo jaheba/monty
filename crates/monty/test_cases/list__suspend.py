@@ -102,6 +102,20 @@ class Pair:
 
 
 assert dict([('first', 1), Pair(), ('last', 3)]) == {'first': 1, 'inner': 7, 'last': 3}
+assert dict([('first', 1), ('first', 2)], first=3) == {'first': 3}
+
+mutable_pairs = []
+
+
+class AppendingKey:
+    def __hash__(self):
+        if len(mutable_pairs) == 1:
+            mutable_pairs.append(Pair())
+        return 1
+
+
+mutable_pairs.append((AppendingKey(), 1))
+assert dict(mutable_pairs)['inner'] == 7
 
 assert bytes(Source()) == b'\x01\x02\x03'
 events = []
