@@ -808,23 +808,20 @@ impl Dict {
     /// are interpreted as iterables of pairs.
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
-        let mut input = DropGuard::new((source, extras), vm);
-        let ((source, extras), vm) = input.as_parts_mut();
+        let Some(source) = source else {
+            return Self::init_sync(vm, None, extras).map(CallResult::Value);
+        };
 
         // Synchronous path
-        if let Some(value) = Self::try_init_sync(vm, source, extras)? {
-            return Ok(CallResult::Value(value));
-        }
+        let (source, extras) = match Self::try_init_sync(vm, source, extras) {
+            Ok(result) => return result.map(CallResult::Value),
+            Err(inputs) => inputs,
+        };
 
         // The Python frame can suspend while reading a pair or unpacking its items.
-        let ((source, extras), vm) = input.into_parts();
-        let mut source = DropGuard::new(source.expect("fallback requires a source"), vm);
-        let mut extra = DropGuard::new(Self::new(), source.ctx());
-        let (dict, vm) = extra.as_parts_mut();
-        dict_merge_from_kwargs(dict, extras, vm)?;
-        let extra = extra.into_inner();
+        let mut source = DropGuard::new(source, vm);
+        let extra = Self::init_sync(source.ctx(), None, extras)?;
         let (source, vm) = source.into_parts();
-        let extra = Value::allocate(extra, vm.heap);
         vm.call_frozen_exact(
             FrozenFunction::Dict,
             [
@@ -836,38 +833,36 @@ impl Dict {
         )
     }
 
-    /// Handles these cases synchronously. `Ok(None)` leaves the inputs intact for the Python fallback.
+    /// Runs synchronously in these cases. `Err` returns the arguments for the fallback.
     ///
-    /// - No source argument.
-    /// - A dict source, with its cached hashes copied.
-    /// - A list or tuple of plain two-element tuples with string keys.
+    /// - A dict source, reusing cached hashes.
+    /// - A list or tuple of plain two-tuples with string keys.
     ///
-    /// Hashing and comparing string keys requires no Python callbacks that could mutate the source.
+    /// String keys avoid callbacks that could mutate the source.
     fn try_init_sync(
         vm: &mut VM<'_>,
-        source: &mut Option<Value>,
-        extras: &mut KwargsValues,
-    ) -> RunResult<Option<Value>> {
-        let eligible = match source.as_ref() {
-            None => true,
-            Some(value) if value.get_as::<Self>(vm.heap).is_some() => true,
-            Some(value) => has_string_tuple_pairs(value, vm.heap)?,
+        source: Value,
+        extras: KwargsValues,
+    ) -> Result<RunResult<Value>, (Value, KwargsValues)> {
+        let mut inputs = DropGuard::new((source, extras), vm);
+        let ((source, _), vm) = inputs.as_parts();
+        let eligible = if source.get_as::<Self>(vm.heap).is_some() {
+            true
+        } else {
+            match has_string_tuple_pairs(source, vm.heap) {
+                Ok(eligible) => eligible,
+                Err(error) => return Ok(Err(error)),
+            }
         };
+        let ((source, extras), vm) = inputs.into_parts();
         if eligible {
-            let source = source.take();
-            let extras = mem::replace(extras, KwargsValues::Empty);
-            return Self::init_sync_from_parts(vm, source, extras).map(Some);
+            return Ok(Self::init_sync(vm, Some(source), extras));
         }
-        Ok(None)
+        Err((source, extras))
     }
 
-    /// Constructs a dict for callers that must finish synchronously.
-    pub(crate) fn init_sync(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
-        Self::init_sync_from_parts(vm, source, extras)
-    }
-
-    fn init_sync_from_parts(vm: &mut VM<'_>, source: Option<Value>, extras: KwargsValues) -> RunResult<Value> {
+    /// Constructs a dict synchronously from already parsed arguments.
+    pub(crate) fn init_sync(vm: &mut VM<'_>, source: Option<Value>, extras: KwargsValues) -> RunResult<Value> {
         let dict = Self::new();
         let mut dict_guard = DropGuard::new(dict, vm);
 
@@ -904,11 +899,11 @@ impl Dict {
 /// into the dict after the source.
 #[derive(FromArgs)]
 #[from_args(name = "dict")]
-struct DictInitArgs {
+pub(crate) struct DictInitArgs {
     #[from_args(pos_only, default)]
-    source: Option<Value>,
+    pub(crate) source: Option<Value>,
     #[from_args(varkwargs)]
-    extras: KwargsValues,
+    pub(crate) extras: KwargsValues,
 }
 
 /// Heap-only equality for probe candidates, mirroring `py_eq` for pairs whose
