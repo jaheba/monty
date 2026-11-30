@@ -814,16 +814,18 @@ impl Dict {
             return Self::init_sync(vm, None, extras).map(CallResult::Value);
         };
 
-        // Synchronous path
-        let (source, extras) = match Self::try_init_sync(vm, source, extras) {
-            Ok(result) => return result.map(CallResult::Value),
-            Err(inputs) => inputs,
-        };
+        let mut inputs = DropGuard::new((source, extras), vm);
+        let ((source, extras), vm) = inputs.as_parts_mut();
 
-        // The Python frame can suspend while reading a pair or unpacking its items.
-        let mut source = DropGuard::new(source, vm);
-        let extra = Self::init_sync(source.ctx(), None, extras)?;
-        let (source, vm) = source.into_parts();
+        // Synchronous path
+        if let Some(value) = Self::try_init_sync(vm, source, extras)? {
+            return Ok(CallResult::Value(value));
+        }
+
+        // Suspendable path
+        // Unpacking a pair can also suspend.
+        let extra = Self::init_sync(vm, None, mem::replace(extras, KwargsValues::Empty))?;
+        let ((source, _), vm) = inputs.into_parts();
         vm.call_frozen_exact(
             FrozenFunction::Dict,
             [
@@ -835,32 +837,19 @@ impl Dict {
         )
     }
 
-    /// Runs synchronously in these cases. `Err` returns the arguments for the fallback.
+    /// Runs synchronously in these cases. `Ok(None)` leaves the arguments for the fallback.
     ///
     /// - A dict source, reusing cached hashes.
     /// - A list or tuple of plain two-tuples with string keys.
     ///
     /// String keys avoid callbacks that could mutate the source.
-    fn try_init_sync(
-        vm: &mut VM<'_>,
-        source: Value,
-        extras: KwargsValues,
-    ) -> Result<RunResult<Value>, (Value, KwargsValues)> {
-        let mut inputs = DropGuard::new((source, extras), vm);
-        let ((source, _), vm) = inputs.as_parts();
-        let eligible = if source.get_as::<Self>(vm.heap).is_some() {
-            true
-        } else {
-            match has_string_tuple_pairs(source, vm.heap) {
-                Ok(eligible) => eligible,
-                Err(error) => return Ok(Err(error)),
-            }
-        };
-        let ((source, extras), vm) = inputs.into_parts();
-        if eligible {
-            return Ok(Self::init_sync(vm, Some(source), extras));
+    fn try_init_sync(vm: &mut VM<'_>, source: &mut Value, extras: &mut KwargsValues) -> RunResult<Option<Value>> {
+        if source.get_as::<Self>(vm.heap).is_some() || has_string_tuple_pairs(source, vm.heap)? {
+            let source = mem::replace(source, Value::Undefined);
+            let extras = mem::replace(extras, KwargsValues::Empty);
+            return Self::init_sync(vm, Some(source), extras).map(Some);
         }
-        Err((source, extras))
+        Ok(None)
     }
 
     /// Constructs a dict synchronously from already parsed arguments.
