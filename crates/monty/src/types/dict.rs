@@ -808,6 +808,7 @@ impl Dict {
     /// are interpreted as iterables of pairs.
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
+        // Synchronous path for omitted input and dict copies.
         let Some(source) = source else {
             return Self::init_from_parts(vm, None, extras).map(CallResult::Value);
         };
@@ -816,8 +817,8 @@ impl Dict {
             return Self::init_from_parts(vm, Some(source), extras).map(CallResult::Value);
         }
 
-        // A sequence of native tuple pairs can stay in Rust when hashing and comparing
-        // its keys cannot run Python. A key callback could mutate the source during iteration.
+        // Synchronous path for native tuple pairs with string keys. A key callback could otherwise
+        // mutate the source during iteration.
         let mut input = DropGuard::new((source, extras), vm);
         let ((source, _), vm) = input.as_parts();
         let string_pairs = has_string_tuple_pairs(source, vm.heap)?;
