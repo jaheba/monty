@@ -129,7 +129,7 @@ impl Tuple {
         let Some(iterable) = args.get_zero_one_arg("tuple", vm.heap)? else {
             return Ok(CallResult::Value(vm.heap.get_empty_tuple()));
         };
-        // Named tuples still need conversion to a plain tuple.
+        // Only plain tuples are returned by identity. Named tuples are copied into a plain tuple.
         if iterable.get_as::<Self>(vm.heap).is_some() {
             return Ok(CallResult::Value(iterable));
         }
