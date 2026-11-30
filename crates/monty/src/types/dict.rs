@@ -808,23 +808,25 @@ impl Dict {
     /// are interpreted as iterables of pairs.
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
-        // Synchronous path for omitted input and dict copies.
+        // Synchronous path
+        // - No source argument.
+        // - A dict source supplies cached hashes.
+        // - A list or tuple of plain two-element tuples with string keys.
         let Some(source) = source else {
-            return Self::init_from_parts(vm, None, extras).map(CallResult::Value);
+            return Self::init_sync_from_parts(vm, None, extras).map(CallResult::Value);
         };
         // Dict sources copy their cached hashes directly.
         if source.get_as::<Self>(vm.heap).is_some() {
-            return Self::init_from_parts(vm, Some(source), extras).map(CallResult::Value);
+            return Self::init_sync_from_parts(vm, Some(source), extras).map(CallResult::Value);
         }
 
-        // Synchronous path for native tuple pairs with string keys. A key callback could otherwise
-        // mutate the source during iteration.
+        // A key callback could mutate the source during iteration.
         let mut input = DropGuard::new((source, extras), vm);
         let ((source, _), vm) = input.as_parts();
         let string_pairs = has_string_tuple_pairs(source, vm.heap)?;
         let ((source, extras), vm) = input.into_parts();
         if string_pairs {
-            return Self::init_from_parts(vm, Some(source), extras).map(CallResult::Value);
+            return Self::init_sync_from_parts(vm, Some(source), extras).map(CallResult::Value);
         }
 
         // The Python frame can suspend while reading a pair or unpacking its items.
@@ -849,10 +851,10 @@ impl Dict {
     /// Constructs a dict for callers that must finish synchronously.
     pub(crate) fn init_sync(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
-        Self::init_from_parts(vm, source, extras)
+        Self::init_sync_from_parts(vm, source, extras)
     }
 
-    fn init_from_parts(vm: &mut VM<'_>, source: Option<Value>, extras: KwargsValues) -> RunResult<Value> {
+    fn init_sync_from_parts(vm: &mut VM<'_>, source: Option<Value>, extras: KwargsValues) -> RunResult<Value> {
         let dict = Self::new();
         let mut dict_guard = DropGuard::new(dict, vm);
 

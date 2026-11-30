@@ -228,10 +228,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, MapFilter> {
 
 /// Builtin containers and iterator identities acquire without calling user protocols.
 fn has_native_iter(value: &Value, vm: &VM<'_>) -> bool {
-    value
-        .py_type_heap(vm.heap)
-        .native()
-        .is_some_and(|ty| ty.is_iterator() || ty.is_sync_iterable())
+    let ty = value.py_type_heap(vm.heap);
+    ty.is_iterator() || ty.is_sync_iterable()
 }
 
 /// Advances a synchronous source until it yields a truthy item.
