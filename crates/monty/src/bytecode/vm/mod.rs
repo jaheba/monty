@@ -2541,7 +2541,7 @@ impl<'h> VM<'h> {
     ///
     /// Returns `true` if this frame indicated evaluation should stop when popped.
     pub(super) fn pop_frame(&mut self) -> bool {
-        let is_frozen = self.current_frame_is_frozen();
+        let is_frozen = self.frozen_frame_depth != 0 && self.current_frame_is_frozen();
         let caller = self.suspended_frames.pop().expect("cannot pop the root frame");
         let frame = mem::replace(&mut self.current_frame, caller);
         let should_return = frame.should_return;
@@ -2550,7 +2550,6 @@ impl<'h> VM<'h> {
         // target the correct frame after returning from a nested run() call.
         self.instruction_ip = self.current_frame.ip;
         if is_frozen {
-            debug_assert!(self.frozen_frame_depth > 0, "frozen frame must own a depth reservation");
             self.frozen_frame_depth -= 1;
         } else if !self.current_frame.is_parked {
             self.decr_recursion();
@@ -2564,14 +2563,16 @@ impl<'h> VM<'h> {
         // Clean up frame's stack region (locals + operand stack, which now
         // includes any in-flight comprehension variables — the operand-stack
         // drain naturally covers them).
-        self.stack
-            .drain(frame.stack_base()..)
-            .for_each(|value| value.drop_with(&mut *self.heap));
-        // An exception unwinding out of a handler leaves that handler's entry
-        // behind; a later raise in the caller must not see it as being handled.
-        self.exception_stack
-            .drain(frame.exception_stack_base()..)
-            .drop_with(self.heap);
+        let stack_base = frame.stack_base();
+        match self.stack.len().checked_sub(stack_base) {
+            Some(0) => {}
+            Some(1) => self.pop().drop_with(self.heap),
+            _ => self.stack.drain(stack_base..).drop_with(self.heap),
+        }
+        let exception_base = frame.exception_stack_base();
+        if self.exception_stack.len() != exception_base {
+            self.exception_stack.drain(exception_base..).drop_with(self.heap);
+        }
         // Almost every frame has no namespace; skip the release call for those.
         if let Some(namespace) = frame.namespace {
             namespace.drop_with(self.heap);

@@ -804,7 +804,11 @@ impl<'h> VM<'h> {
         let locals_count = u16::try_from(namespace_size).expect("function namespace size exceeds u16");
         let code = &func.code;
 
-        let callable = self.stack.remove(callable_index);
+        let callable = if self.stack.len() - callable_index <= 2 {
+            self.stack.swap_remove(callable_index)
+        } else {
+            self.stack.remove(callable_index)
+        };
         debug_assert_exact_callable(&callable, func_id);
         self.stack
             .resize_with(callable_index + namespace_size, || Value::Undefined);
