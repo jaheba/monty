@@ -87,11 +87,17 @@ impl<'h> VM<'h> {
         Ok(RecursionToken(()))
     }
 
+    /// Checks whether one more recursion level is available.
+    #[inline]
+    pub(crate) fn check_recursion_limit(&self) -> Result<(), ResourceError> {
+        self.heap.tracker.check_recursion_depth(self.recursion_depth)
+    }
+
     /// Checks the recursion limit against the heap's tracker and increments the
     /// depth counter.
     #[inline]
     pub(crate) fn incr_recursion(&mut self) -> Result<(), ResourceError> {
-        self.heap.tracker.check_recursion_depth(self.recursion_depth)?;
+        self.check_recursion_limit()?;
         self.recursion_depth += 1;
         Ok(())
     }

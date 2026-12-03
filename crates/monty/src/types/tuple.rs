@@ -5,6 +5,7 @@ use std::{
     fmt::Write,
     hash::{Hash, Hasher},
     mem,
+    ops::ControlFlow,
 };
 
 use monty_macros::pyattrs;
@@ -43,7 +44,7 @@ use crate::{
         list::repr_sequence_fmt,
         slice::{normalize_sequence_index, slice_collect_iterator, value_to_i64_bound},
     },
-    value::{VALUE_SIZE, Value},
+    value::{VALUE_SIZE, Value, eq_f64, eq_i64},
 };
 
 /// Inline capacity for small tuples. Tuples with 2 or fewer elements avoid
@@ -101,6 +102,73 @@ impl Tuple {
             items,
             contains_refs,
             cached_hash: Cell::new(None),
+        }
+    }
+
+    /// Compares the prefix that can be resolved without calling Python.
+    /// On `Continue`, comparison must resume at the returned index.
+    #[inline]
+    pub(crate) fn eq_start(&self, other: &Self, vm: &VM<'_>) -> RunResult<ControlFlow<bool, usize>> {
+        if self.contains_refs() || other.contains_refs() {
+            Ok(ControlFlow::Continue(0))
+        } else {
+            self.eq_prefix(other, vm)
+        }
+    }
+
+    fn eq_prefix(&self, other: &Self, vm: &VM<'_>) -> RunResult<ControlFlow<bool, usize>> {
+        if self.items.len() != other.items.len() {
+            return Ok(ControlFlow::Break(false));
+        }
+        vm.check_recursion_limit()?;
+        for (i, (a, b)) in self.items.iter().zip(&other.items).enumerate() {
+            vm.heap.tracker.check_time_every(i)?;
+            match Self::item_eq(a, b, vm) {
+                Some(true) => {}
+                Some(false) => return Ok(ControlFlow::Break(false)),
+                None => return Ok(ControlFlow::Continue(i)),
+            }
+        }
+        Ok(ControlFlow::Break(true))
+    }
+
+    pub(crate) fn eq_from_refs(lhs: HeapId, rhs: HeapId, start: usize, vm: &mut VM<'_>) -> RunResult<bool> {
+        let lhs = vm.heap.read_as::<Self>(lhs).expect("left operand is a tuple");
+        let rhs = vm.heap.read_as::<Self>(rhs).expect("right operand is a tuple");
+        lhs.eq_tuple_from(&rhs, start, vm)
+    }
+
+    pub(crate) fn cmp_from_refs(lhs: HeapId, rhs: HeapId, start: usize, vm: &mut VM<'_>) -> RunResult<CmpOrder> {
+        let lhs = vm.heap.read_as::<Self>(lhs).expect("left operand is a tuple");
+        let rhs = vm.heap.read_as::<Self>(rhs).expect("right operand is a tuple");
+        lhs.cmp_from(&rhs, start, vm)
+    }
+
+    /// Orders a numeric prefix using borrowed items.
+    pub(crate) fn cmp_prefix(&self, other: &Self, vm: &VM<'_>) -> RunResult<ControlFlow<CmpOrder, usize>> {
+        vm.check_recursion_limit()?;
+        for (i, (a, b)) in self.items.iter().zip(&other.items).enumerate() {
+            vm.heap.tracker.check_time_every(i)?;
+            let Some(order) = a.cmp_numbers(b) else {
+                return Ok(ControlFlow::Continue(i));
+            };
+            if order != CmpOrder::Ordered(Ordering::Equal) {
+                return Ok(ControlFlow::Break(order));
+            }
+        }
+        Ok(ControlFlow::Break(CmpOrder::Ordered(
+            self.items.len().cmp(&other.items.len()),
+        )))
+    }
+
+    fn item_eq(a: &Value, b: &Value, vm: &VM<'_>) -> Option<bool> {
+        match (a, b) {
+            (Value::Int(a), Value::Int(b)) => Some(a == b),
+            (Value::Int(a), b) => eq_i64(*a, b, vm),
+            (Value::Bool(a), b) => eq_i64(i64::from(*a), b, vm),
+            (Value::Float(a), Value::Float(b)) => Some(a == b || a.to_bits() == b.to_bits()),
+            (Value::Float(a), b) => eq_f64(*a, b, vm),
+            _ => a.is(b).then_some(true),
         }
     }
 
@@ -166,9 +234,94 @@ pub fn allocate_tuple(items: SmallVec<[Value; TUPLE_INLINE_CAPACITY]>, heap: &He
 }
 
 impl<'h> HeapRead<'h, Tuple> {
+    /// Orders tuples by their first differing item, then by length if one is a prefix.
+    fn cmp_from(&self, other: &Self, start: usize, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
+        let a_len = self.get(vm.heap).items.len();
+        let b_len = other.get(vm.heap).items.len();
+        let mut guard = vm.recursion_guard()?;
+        let vm = &mut *guard;
+        for i in start..a_len.min(b_len) {
+            vm.heap.tracker.check_time_every(i)?;
+            let a = &self.get(vm.heap).items[i];
+            let b = &other.get(vm.heap).items[i];
+            let order = match (a, b) {
+                // Both immutable parent tuples keep their children alive.
+                (Value::Ref(lhs), Value::Ref(rhs)) => Value::try_cmp_refs(*lhs, *rhs, vm)?,
+                (a, b) => a.cmp_numbers(b),
+            };
+            match order {
+                Some(CmpOrder::Ordered(Ordering::Equal)) => continue,
+                Some(order @ (CmpOrder::Ordered(_) | CmpOrder::Unordered)) => return Ok(order),
+                _ => {}
+            }
+
+            let items = [self.clone_item(i, vm), other.clone_item(i, vm)];
+            defer_drop!(items, vm);
+            let [a, b] = items;
+            let order = match order {
+                Some(order) => order,
+                None => a.py_cmp(b, vm)?,
+            };
+            match order {
+                CmpOrder::Ordered(Ordering::Equal) => {}
+                // Equal items such as None can belong to the common prefix.
+                CmpOrder::Incomparable if a.py_eq(b, vm)? => {}
+                order => return Ok(order),
+            }
+        }
+        Ok(CmpOrder::Ordered(a_len.cmp(&b_len)))
+    }
+
     /// Clones the item at the given index with proper refcount management.
     pub(crate) fn clone_item(&self, index: usize, vm: &mut VM<'h>) -> Value {
         self.get(vm.heap).items[index].clone_with_heap(vm)
+    }
+
+    /// Compares two tuples from the first item that needs rich equality.
+    pub(crate) fn eq_tuple_from(&self, other: &Self, start: usize, vm: &mut VM<'h>) -> RunResult<bool> {
+        let len = self.get(vm.heap).items.len();
+        if len != other.get(vm.heap).items.len() {
+            return Ok(false);
+        }
+        let mut guard = vm.recursion_guard()?;
+        let vm = &mut *guard;
+        for i in start..len {
+            vm.heap.tracker.check_time_every(i)?;
+            let a = &self.get(vm.heap).items[i];
+            let b = &other.get(vm.heap).items[i];
+            if let (Value::Ref(lhs), Value::Ref(rhs)) = (a, b) {
+                if lhs == rhs {
+                    continue;
+                }
+                // The parent tuples keep both children alive during the comparison.
+                if let HeapData::Tuple(a) = vm.heap.get(*lhs)
+                    && let HeapData::Tuple(b) = vm.heap.get(*rhs)
+                {
+                    let equal = match a.eq_start(b, vm)? {
+                        ControlFlow::Break(equal) => equal,
+                        ControlFlow::Continue(start) => Tuple::eq_from_refs(*lhs, *rhs, start, vm)?,
+                    };
+                    if !equal {
+                        return Ok(false);
+                    }
+                    continue;
+                }
+            } else {
+                match Tuple::item_eq(a, b, vm) {
+                    Some(true) => continue,
+                    Some(false) => return Ok(false),
+                    None => {}
+                }
+            }
+
+            let items = [a.clone_with_heap(vm.heap), b.clone_with_heap(vm.heap)];
+            defer_drop!(items, vm);
+            let [a, b] = items;
+            if !a.py_eq_operator(b, vm)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Clones every item into a plain `Vec`, for the namedtuple orderings in
@@ -290,10 +443,7 @@ impl<'a, 'h> TupleIter<'a, 'h> {
         Ok(Some(&self.current))
     }
 
-    /// Like [`next`](Self::next), but also returns the 0-based position of the
-    /// yielded item — useful for `zip`-style sibling-container access (e.g.
-    /// element-wise comparison against another tuple) and for search methods
-    /// that return the match position.
+    /// Returns the next item and its index.
     pub(crate) fn next_with_index<'i>(&'i mut self, vm: &mut VM<'h>) -> RunResult<Option<(usize, &'i Value)>> {
         // Capture before `next` increments `self.index`.
         let position = self.index;
@@ -367,19 +517,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
         let Some(other) = other.read_as::<Tuple>(vm.heap) else {
             return Ok(None);
         };
-        if self.get(vm.heap).items.len() != other.get(vm.heap).items.len() {
-            return Ok(Some(false));
-        }
-        let iter = self.iter(vm)?;
-        defer_drop_mut!(iter, vm);
-        while let Some((i, a)) = iter.next_with_index(vm)? {
-            let b = other.clone_item(i, vm);
-            defer_drop!(b, vm);
-            if !a.py_eq(b, vm)? {
-                return Ok(Some(false));
-            }
-        }
-        Ok(Some(true))
+        self.eq_tuple_from(&other, 0, vm).map(Some)
     }
 
     /// Hashes the tuple as the combined hash of its elements.
@@ -393,52 +531,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
         Ok(self.hash_or_culprit(vm)?.ok())
     }
 
-    /// Lexicographic comparison for tuples.
-    ///
-    /// Compares element-by-element left-to-right. The first non-equal pair
-    /// determines the result. If all compared elements are equal, the shorter
-    /// tuple is considered less than the longer one — matching Python semantics:
-    /// `(1, 2) < (1, 2, 3)` is `True`.
-    ///
-    /// The result of the first differing pair propagates directly: a `NaN`
-    /// element yields [`CmpOrder::Unordered`] (`(nan,) < (1,)` is `False`, not a
-    /// `TypeError`), while a type-mismatched element yields
-    /// [`CmpOrder::Incomparable`] (`(1,) < ('a',)` raises) — this element-level
-    /// distinction is exactly why [`CmpOrder`] exists.
     fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
-        let a_len = self.get(vm.heap).items.len();
-        let b_len = other.get(vm.heap).items.len();
-        let min_len = a_len.min(b_len);
-        let iter = self.iter(vm)?;
-        defer_drop_mut!(iter, vm);
-        while let Some((i, av)) = iter.next_with_index(vm)? {
-            if i >= min_len {
-                // `self` was longer than `other`; remaining items don't
-                // participate in element-wise comparison.
-                break;
-            }
-            let bv = other.clone_item(i, vm);
-            defer_drop!(bv, vm);
-            match av.py_cmp(bv, vm)? {
-                CmpOrder::Ordered(Ordering::Equal) => {}
-                CmpOrder::Ordered(ord) => return Ok(CmpOrder::Ordered(ord)),
-                // A `NaN` element: elements are never `==`-equal to a `NaN`, so
-                // this is the first differing pair and the tuple is unordered.
-                CmpOrder::Unordered => return Ok(CmpOrder::Unordered),
-                CmpOrder::Incomparable => {
-                    // The elements don't support ordering. CPython checks
-                    // `__eq__` first and only calls `__lt__` for non-equal
-                    // pairs, so equal-but-unorderable elements (e.g.
-                    // `None == None`) are treated as equal and don't block the
-                    // comparison; a genuinely differing pair makes the tuple
-                    // incomparable.
-                    if !av.py_eq(bv, vm)? {
-                        return Ok(CmpOrder::Incomparable);
-                    }
-                }
-            }
-        }
-        Ok(CmpOrder::Ordered(a_len.cmp(&b_len)))
+        self.cmp_from(other, 0, vm)
     }
 
     fn py_add_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {

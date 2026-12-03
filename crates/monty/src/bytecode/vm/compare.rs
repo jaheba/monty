@@ -85,28 +85,39 @@ impl VM<'_> {
             });
         }
 
-        // A type whose ordering no `CmpOrder` describes (a `Counter` compares as
-        // a multiset) answers the operator itself. Hooked in here rather than at
-        // the opcode so the fused-assert path, which calls `cmp_values` directly,
-        // gets the same semantics.
-        if let Some(result) = lhs.py_cmp_op(rhs, op, self)? {
-            return Ok(result);
-        }
-
-        // The right operand may handle a comparison the left declines:
-        // dict_keys <= set is answered by set >= dict_keys.
-        let reflected_op = match op {
-            CmpOperator::Lt => CmpOperator::Gt,
-            CmpOperator::LtE => CmpOperator::GtE,
-            CmpOperator::Gt => CmpOperator::Lt,
-            CmpOperator::GtE => CmpOperator::LtE,
-            _ => unreachable!("cmp_ordering reached with a non-ordering operator"),
+        let borrowed_order = if let (Value::Ref(lhs), Value::Ref(rhs)) = (lhs, rhs) {
+            Value::try_cmp_refs(*lhs, *rhs, self)?
+        } else {
+            None
         };
-        if let Some(result) = rhs.py_cmp_op(lhs, reflected_op, self)? {
-            return Ok(result);
-        }
+        let order = if let Some(order) = borrowed_order {
+            order
+        } else {
+            // A type whose ordering no `CmpOrder` describes (a `Counter` compares as
+            // a multiset) answers the operator itself. Hooked in here rather than at
+            // the opcode so the fused-assert path, which calls `cmp_values` directly,
+            // gets the same semantics.
+            if let Some(result) = lhs.py_cmp_op(rhs, op, self)? {
+                return Ok(result);
+            }
 
-        match lhs.py_cmp(rhs, self)? {
+            // The right operand may handle a comparison the left declines:
+            // dict_keys <= set is answered by set >= dict_keys.
+            let reflected_op = match op {
+                CmpOperator::Lt => CmpOperator::Gt,
+                CmpOperator::LtE => CmpOperator::GtE,
+                CmpOperator::Gt => CmpOperator::Lt,
+                CmpOperator::GtE => CmpOperator::LtE,
+                _ => unreachable!("cmp_ordering reached with a non-ordering operator"),
+            };
+            if let Some(result) = rhs.py_cmp_op(lhs, reflected_op, self)? {
+                return Ok(result);
+            }
+
+            lhs.py_cmp(rhs, self)?
+        };
+
+        match order {
             CmpOrder::Ordered(ordering) => Ok(match op {
                 CmpOperator::Lt => ordering.is_lt(),
                 CmpOperator::LtE => ordering.is_le(),

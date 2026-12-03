@@ -38,7 +38,7 @@ use crate::{
         },
         namedtuple::cmp_item_seqs,
         str::{InlineStr, PyStr},
-        tuple::allocate_tuple,
+        tuple::{Tuple, allocate_tuple},
     },
 };
 
@@ -339,7 +339,7 @@ impl<'h> PyTrait<'h> for Value {
     fn py_cmp(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<CmpOrder> {
         let interns = vm.interns;
         // py_cmp handles numbers, strings, bytes, tuples, and lists.
-        // Recursion depth tracking for tuples/lists is handled by their iterators.
+        // Tuple and list comparisons track their own recursion depth.
         //
         // `from_numeric` maps a `None` from a numeric helper to
         // `CmpOrder::Unordered` (only `NaN` yields `None` there), while
@@ -831,17 +831,16 @@ impl<'h> PyTrait<'h> for Value {
 /// Separate from `py_cmp` so its read guards are released before the caller's
 /// `Decimal` fallback, which needs the heap mutably.
 fn cmp_heap_pair(id1: HeapId, id2: HeapId, vm: &mut VM<'_>) -> RunResult<CmpOrder> {
+    if let Some(order) = Value::try_cmp_refs(id1, id2, vm)? {
+        return Ok(order);
+    }
     match (vm.heap.read(id1), vm.heap.read(id2)) {
         (HeapReadOutput::LongInt(a), HeapReadOutput::LongInt(b)) => {
             Ok(CmpOrder::Ordered(a.get(vm.heap).inner().cmp(b.get(vm.heap).inner())))
         }
-        (HeapReadOutput::Str(lhs_heap_string), HeapReadOutput::Str(rhs_heap_string)) => {
-            PyStr::Heap(lhs_heap_string).py_cmp(&PyStr::Heap(rhs_heap_string), vm)
-        }
         (HeapReadOutput::Bytes(a), HeapReadOutput::Bytes(b)) => Ok(CmpOrder::Ordered(
             a.get(vm.heap).as_slice().cmp(b.get(vm.heap).as_slice()),
         )),
-        (HeapReadOutput::Tuple(a), HeapReadOutput::Tuple(b)) => a.py_cmp(&b, vm),
         // A namedtuple orders like the tuple it subclasses, including
         // against a plain tuple in either direction. Both sides are
         // cloned first because the comparison needs `&mut VM`, which
@@ -899,6 +898,37 @@ impl Value {
     /// Allocates a heap payload and transfers its initial reference to the returned value.
     pub(crate) fn allocate<T: HeapPayload>(payload: T, heap: &Heap) -> Self {
         Self::Ref(heap.allocate(payload.into_heap_data()))
+    }
+
+    #[inline]
+    pub(crate) fn cmp_numbers(&self, other: &Self) -> Option<CmpOrder> {
+        Some(match (self, other) {
+            (Value::Int(a), Value::Int(b)) => CmpOrder::Ordered(a.cmp(b)),
+            (Value::Float(a), Value::Float(b)) => CmpOrder::from_numeric(a.partial_cmp(b)),
+            (Value::Int(a), Value::Float(b)) => CmpOrder::from_numeric(i64_cmp_f64(*a, *b)),
+            (Value::Float(a), Value::Int(b)) => CmpOrder::from_numeric(i64_cmp_f64(*b, *a).map(Ordering::reverse)),
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn try_cmp_refs(lhs: HeapId, rhs: HeapId, vm: &mut VM<'_>) -> RunResult<Option<CmpOrder>> {
+        match vm.heap.get(lhs) {
+            HeapData::Tuple(a) => {
+                let HeapData::Tuple(b) = vm.heap.get(rhs) else {
+                    return Ok(None);
+                };
+                let start = match a.cmp_prefix(b, vm)? {
+                    std::ops::ControlFlow::Break(order) => return Ok(Some(order)),
+                    std::ops::ControlFlow::Continue(start) => start,
+                };
+                Tuple::cmp_from_refs(lhs, rhs, start, vm).map(Some)
+            }
+            HeapData::Str(a) => match vm.heap.get(rhs) {
+                HeapData::Str(b) => Ok(Some(CmpOrder::Ordered(a.as_str().cmp(b.as_str())))),
+                _ => Ok(None),
+            },
+            _ => Ok(None),
+        }
     }
 
     /// Opens a Python-type view without copying heap payloads or borrowing this owner.
@@ -1120,7 +1150,25 @@ impl Value {
         if let (Self::Bool(a), Self::Bool(b)) = (self, other) {
             return Ok(Self::Bool(a == b));
         }
-        if subclass_overrides(self, other, None, vm) {
+        let rhs_first = if let (Self::Ref(lhs), Self::Ref(rhs)) = (self, other) {
+            match vm.heap.get(*lhs) {
+                HeapData::Tuple(a) => {
+                    if let HeapData::Tuple(b) = vm.heap.get(*rhs) {
+                        let start = match a.eq_start(b, vm)? {
+                            std::ops::ControlFlow::Break(equal) => return Ok(Self::Bool(equal)),
+                            std::ops::ControlFlow::Continue(start) => start,
+                        };
+                        return Tuple::eq_from_refs(*lhs, *rhs, start, vm).map(Self::Bool);
+                    }
+                    false
+                }
+                HeapData::Instance(_) => subclass_overrides(self, other, None, vm),
+                _ => false,
+            }
+        } else {
+            false
+        };
+        if rhs_first {
             let rhs_result = other.py_rich_eq_impl(self, vm)?;
             if !rhs_result.is_not_implemented() {
                 return Ok(rhs_result);

@@ -26,6 +26,42 @@ assert a[-1] == 'c'
 # === Nested tuples ===
 assert ((1, 2), (3, 4)) == ((1, 2), (3, 4))
 
+assert (1, True, 2.0) == (1.0, 1, 2)
+assert (0.0,) == (-0.0,)
+assert (9007199254740993,) != (9007199254740992.0,)
+nan = float('nan')
+assert nan != nan
+assert (nan,) == tuple([nan])
+
+equality_calls = []
+
+
+class EqualityProbe:
+    def __eq__(self, other):
+        equality_calls.append(other)
+        return True
+
+
+probe = EqualityProbe()
+peer = EqualityProbe()
+assert (1, probe) != (2, peer)
+assert (1, probe) == (1, probe)
+assert equality_calls == []
+assert (1, probe) == (1, peer)
+assert equality_calls == [peer]
+assert (1, probe, 3) != (1, peer, 4)
+assert equality_calls == [peer, peer]
+assert ((probe,), 3) != ((peer,), 4)
+assert equality_calls == [peer, peer, peer]
+
+equality_calls.clear()
+try:
+    ((probe, {}),) < ((peer, {'x': 1}),)
+except TypeError:
+    assert equality_calls == [peer, peer]
+else:
+    assert False, 'nested dicts cannot be ordered'
+
 # === Tuple repr/str ===
 assert repr((1, 2)) == '(1, 2)'
 assert str((1, 2)) == '(1, 2)'
@@ -140,6 +176,8 @@ assert (1, [1, 2]) <= (1, [1, 2])
 # === Mixed types in tuple comparison ===
 assert (1,) < (2.0,)
 assert (1.0,) < (2,)
+assert (9007199254740992.0,) < (9007199254740993,)
+assert not (1, nan, 2) < (1, 0.0, 3)
 assert (True,) < (2,)
 assert (False,) < (True,)
 assert (1, 'a') < (1, 'b')

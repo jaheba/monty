@@ -2289,6 +2289,29 @@ a < b
     }
 }
 
+#[test]
+fn nested_tuple_comparisons_are_bounded_by_the_recursion_limit() {
+    for op in ["<", "=="] {
+        let code = format!(
+            r"
+a = 0
+b = 1
+for _ in range(100):
+    a = (a,)
+    b = (b,)
+a {op} b
+"
+        );
+        let mut ex = MontyRun::new(code, "test.py", vec![], CompileOptions::default()).unwrap();
+
+        let limits = ResourceLimits::default().max_recursion_depth(10);
+        let result = ex.run(vec![], ResourceTracker::new(limits), PrintWriter::Stdout);
+
+        let exc = result.expect_err("nested tuple comparison should exceed the recursion limit");
+        assert_eq!(exc.exc_type(), ExcType::RecursionError, "operator: {op}");
+    }
+}
+
 /// Every `itertools` adaptor whose `next` can loop natively without yielding.
 ///
 /// Each pairs a discarding or draining adaptor with an infinite source, so the
