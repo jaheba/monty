@@ -303,6 +303,11 @@ fn repl_function_late_binds_user_def_over_builtin() {
         MontyObject::int(42),
         "after `def sum`, the previously-compiled call_sum picks up the new module binding",
     );
+
+    let mut repl = round_trip_repl(&repl);
+    assert_eq!(feed_run_print(&mut repl, "call_sum()").unwrap(), MontyObject::int(42));
+    feed_run_print(&mut repl, "del sum").unwrap();
+    assert_eq!(feed_run_print(&mut repl, "call_sum()").unwrap(), MontyObject::int(6));
 }
 
 /// Similar to `repl_function_late_binds_user_def_over_builtin`, but for

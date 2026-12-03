@@ -46,7 +46,9 @@ mod sum;
 pub(crate) mod type_;
 mod zip;
 
-use std::{fmt, fmt::Write, str::FromStr};
+use std::{fmt, fmt::Write, str::FromStr, sync::LazyLock};
+
+use strum::VariantNames;
 
 use crate::{
     args::ArgValues,
@@ -91,16 +93,6 @@ impl From<DumpedBuiltins> for Builtins {
 }
 
 impl Builtins {
-    /// Resolves builtin names that evaluate directly to singleton values.
-    #[must_use]
-    pub fn value_from_name(name: &str) -> Option<Value> {
-        match name {
-            "Ellipsis" => Some(Value::Ellipsis),
-            "NotImplemented" => Some(Value::NotImplemented),
-            _ => name.parse::<Self>().ok().map(Value::Builtin),
-        }
-    }
-
     /// Calls this builtin, allowing builtins that need host involvement to yield.
     ///
     /// Most builtins produce a [`CallResult::Value`]. `iter()` and `next()` can
@@ -126,6 +118,62 @@ impl Builtins {
         match self {
             Self::Function(_) => Type::BuiltinFunction,
             Self::Type(_) => Type::Type,
+        }
+    }
+}
+
+/// Builtin fallback stored with an interned name, independent of global bindings.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum BuiltinName {
+    Function(BuiltinsFunctions),
+    Type(Type),
+    Ellipsis,
+    NotImplemented,
+}
+
+/// First byte and possible lengths of builtin names. Rejecting ordinary
+/// identifiers here avoids consulting both builtin registries during interning.
+static BUILTIN_NAME_LENGTHS: LazyLock<[u64; 256]> = LazyLock::new(|| {
+    let mut lengths = [0; 256];
+    let names = Type::ALL
+        .into_iter()
+        .filter_map(Type::builtin_name)
+        .chain(BuiltinsFunctions::VARIANTS.iter().copied())
+        .chain(["Ellipsis", "NotImplemented"]);
+    for name in names {
+        lengths[usize::from(name.as_bytes()[0])] |= builtin_name_length_bit(name);
+    }
+    lengths
+});
+
+fn builtin_name_length_bit(name: &str) -> u64 {
+    // All lengths above the last bit share one bucket.
+    1 << name.len().min(u64::BITS as usize - 1)
+}
+
+impl BuiltinName {
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        let first = *name.as_bytes().first()?;
+        if BUILTIN_NAME_LENGTHS[usize::from(first)] & builtin_name_length_bit(name) == 0 {
+            return None;
+        }
+        match name {
+            "Ellipsis" => Some(Self::Ellipsis),
+            "NotImplemented" => Some(Self::NotImplemented),
+            _ => match name.parse::<Builtins>().ok()? {
+                Builtins::Function(function) => Some(Self::Function(function)),
+                Builtins::Type(ty) => Some(Self::Type(ty)),
+            },
+        }
+    }
+
+    #[inline]
+    pub(crate) fn value(self) -> Value {
+        match self {
+            Self::Function(function) => Value::Builtin(Builtins::Function(function)),
+            Self::Type(ty) => Value::Builtin(Builtins::Type(ty)),
+            Self::Ellipsis => Value::Ellipsis,
+            Self::NotImplemented => Value::NotImplemented,
         }
     }
 }

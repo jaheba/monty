@@ -38,6 +38,7 @@ use storage::Entries;
 use strum::{EnumString, FromRepr, IntoStaticStr};
 
 use crate::{
+    builtins::BuiltinName,
     frozen::FrozenFunction,
     function::Function,
     hash::{HashValue, RESERVED_STRING_HASHES, WithHash, hash_python_str},
@@ -3353,11 +3354,13 @@ pub enum StaticStrings {
 }
 
 /// One immutable interned string with directly accessible dispatch metadata.
-/// Snapshots store only text; loading reconstructs the tag, character length and cached hash.
+/// Snapshots store only text, which rebuilds the cached metadata on load.
 #[derive(Debug, Clone)]
 struct InternedString {
     /// Runtime classification, independent of the string's executor-local ID.
     static_tag: Option<StaticStrings>,
+    /// Builtin fallback for this name when its global slot is empty.
+    builtin: Option<BuiltinName>,
     /// Cached code-point count; empty strings and counts above `u32::MAX` are recounted.
     char_len: Option<NonZeroU32>,
     /// Text and its eagerly computed Python hash.
@@ -3395,10 +3398,12 @@ impl InternedString {
 
     /// Creates an entry for compile-time-known text.
     fn static_string(value: StaticStrings) -> Self {
+        let text = value.into();
         Self {
             static_tag: Some(value),
-            char_len: Self::count_chars(value.into()),
-            text: WithHash::for_str(InternedText::Static(value.into())),
+            builtin: BuiltinName::from_name(text),
+            char_len: Self::count_chars(text),
+            text: WithHash::for_str(InternedText::Static(text)),
         }
     }
 
@@ -3406,6 +3411,7 @@ impl InternedString {
     fn owned(value: Arc<str>) -> Self {
         Self {
             static_tag: None,
+            builtin: BuiltinName::from_name(&value),
             char_len: Self::count_chars(&value),
             text: WithHash::for_str(InternedText::Owned(value)),
         }
@@ -3509,6 +3515,9 @@ impl FunctionId {
         self.0 as usize
     }
 }
+
+static RESERVED_BUILTINS: LazyLock<[Option<BuiltinName>; INTERN_STRING_ID_OFFSET]> =
+    LazyLock::new(|| RESERVED_STRS.map(BuiltinName::from_name));
 
 /// Prehashed core strings reused when constructing independent interners.
 static CORE_ENTRIES: LazyLock<Vec<InternedString>> = LazyLock::new(|| {
@@ -3794,6 +3803,17 @@ impl Interns {
     /// Returns dispatch metadata independent of the executor-local ID.
     pub(crate) fn static_string(&self, id: StringId) -> Option<StaticStrings> {
         get_static_string(&self.strings, id)
+    }
+
+    /// Returns the builtin fallback associated with the interned text.
+    #[inline]
+    pub(crate) fn builtin_name(&self, id: StringId) -> Option<BuiltinName> {
+        let index = id.index();
+        if let Some(slot) = index.checked_sub(INTERN_STRING_ID_OFFSET) {
+            self.strings[slot].builtin
+        } else {
+            RESERVED_BUILTINS[index]
+        }
     }
 
     /// Borrows a committed bytes literal.

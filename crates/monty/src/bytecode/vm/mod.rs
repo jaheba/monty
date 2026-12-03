@@ -46,7 +46,7 @@ pub(crate) use snapshot_dump::{SnapshotDumpRef, SuspendedExecution};
 use crate::{
     args::ArgValues,
     asyncio::{CallId, TaskId},
-    builtins::Builtins,
+    builtins::BuiltinName,
     bytecode::{
         code::{Code, LocationEntry},
         op::{IMPORT_STAR_BIND, MATCH_KEYS_REST, Opcode, YIELD_FROM, decode_assert_flags},
@@ -2807,7 +2807,7 @@ impl<'h> VM<'h> {
     /// the builtin; once `def sum` runs, the slot holds the user function and the
     /// fallback isn't taken anymore.
     fn builtin_for_name(&self, name_id: StringId) -> Option<Value> {
-        Builtins::value_from_name(self.interns.get_str(name_id))
+        self.interns.builtin_name(name_id).map(BuiltinName::value)
     }
 
     /// Returns the fixed value for a module-level dunder, or `None` if `name_id`
