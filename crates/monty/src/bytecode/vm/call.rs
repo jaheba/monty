@@ -804,6 +804,9 @@ impl<'h> VM<'h> {
         let locals_count = u16::try_from(namespace_size).expect("function namespace size exceeds u16");
         let code = &func.code;
 
+        // The stack ends with [callable, args...]. With zero arguments this is a pop.
+        // With one argument, swap_remove moves it into the first parameter slot.
+        // A longer argument list needs a shift to preserve its order.
         let callable = if self.stack.len() - callable_index <= 2 {
             self.stack.swap_remove(callable_index)
         } else {
