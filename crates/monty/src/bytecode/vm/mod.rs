@@ -2563,15 +2563,16 @@ impl<'h> VM<'h> {
         // Clean up frame's stack region (locals + operand stack, which now
         // includes any in-flight comprehension variables — the operand-stack
         // drain naturally covers them).
-        let stack_base = frame.stack_base();
-        match self.stack.len().checked_sub(stack_base) {
+        match self.stack.len().checked_sub(frame.stack_base()) {
             Some(0) => {}
             Some(1) => self.pop().drop_with(self.heap),
-            _ => self.stack.drain(stack_base..).drop_with(self.heap),
+            _ => self.stack.drain(frame.stack_base()..).drop_with(self.heap),
         }
-        let exception_base = frame.exception_stack_base();
-        if self.exception_stack.len() != exception_base {
-            self.exception_stack.drain(exception_base..).drop_with(self.heap);
+        // Even an empty drain checks the range and writes the vector length back.
+        if self.exception_stack.len() != frame.exception_stack_base() {
+            self.exception_stack
+                .drain(frame.exception_stack_base()..)
+                .drop_with(self.heap);
         }
         // Almost every frame has no namespace; skip the release call for those.
         if let Some(namespace) = frame.namespace {
