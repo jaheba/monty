@@ -33,7 +33,7 @@ pub(crate) use attr::PendingLookupEffect;
 pub(crate) use call::CallResult;
 pub(crate) use collections::unpack_exact;
 use exceptions::CaughtException;
-pub(crate) use execution_state::ExecutionState;
+pub(crate) use execution_state::{ExecutionState, GlobalSlots};
 pub(crate) use module_cache::ModuleCache;
 pub(crate) use module_finder::PendingImport;
 use monty_types::{InvalidInputError, MontyObject, MontyUuid, OsFunctionCall, PrintWriter, SourceRange};
@@ -786,7 +786,7 @@ pub struct VM<'h> {
     /// Indexed by slot number from `LoadGlobal`/`StoreGlobal` opcodes.
     /// Separated from the stack because globals persist across function calls
     /// and are accessed via dedicated opcodes.
-    pub(crate) globals: &'h mut Vec<Value>,
+    pub(crate) globals: &'h mut GlobalSlots,
 
     /// Frame currently executing, or a placeholder while no task is active.
     current_frame: CallFrame<'h>,
@@ -921,6 +921,7 @@ impl<'h> VM<'h> {
         print_writer: PrintWriter<'h>,
     ) -> Self {
         let SessionTables { global_names, interns } = tables;
+        state.globals.sync_names(global_names, interns);
         Self {
             stack: Vec::with_capacity(64),
             globals: &mut state.globals,
@@ -965,6 +966,7 @@ impl<'h> VM<'h> {
         print_writer: PrintWriter<'h>,
     ) -> Self {
         let SessionTables { global_names, interns } = tables;
+        state.globals.sync_names(global_names, interns);
         // Reconstruct call frames from serialized form
         let frames: Vec<CallFrame<'_>> = snapshot
             .frames
@@ -2751,18 +2753,12 @@ impl<'h> VM<'h> {
     ///
     /// Unlike `load_global`, this never yields `NameLookup`. When the variable is undefined,
     /// it allocates an external function so that the subsequent `CallFunction` opcode can
-    /// yield `FunctionCall` instead. Before doing so it tries the builtin fallback
-    /// (see [`builtin_for_name`]) so `f()` style calls into a builtin still work when
-    /// the name happens to have a module slot allocated (e.g. because the module also
-    /// `def`-binds the same name elsewhere) but that slot is currently `Undefined`.
+    /// yield `FunctionCall` instead. A builtin or module dunder takes precedence
+    /// over that external lookup.
     fn load_global_callable(&mut self, slot: u16, name_id: StringId) {
-        let value = self.globals[slot as usize].clone_with_heap(self);
+        let value = self.globals.load(usize::from(slot), self.heap);
 
         if matches!(value, Value::Undefined) {
-            if let Some(builtin) = self.builtin_for_name(name_id) {
-                self.push(builtin);
-                return;
-            }
             // A reserved module dunder (e.g. `__name__`) in call position resolves
             // to its fixed value; the subsequent call then fails with the usual
             // "object is not callable" error, matching CPython.
@@ -2788,24 +2784,7 @@ impl<'h> VM<'h> {
         ExcType::unbound_local_error(&name_str).into()
     }
 
-    /// Returns the builtin value for a name, if the name happens to match a builtin.
-    ///
-    /// Function-level global reads fall back to builtins at runtime when the module
-    /// slot is `Undefined`, mirroring CPython's `globals → builtins` lookup order.
-    /// Function-scope name resolution never substitutes `Expr::Builtin` at parse time
-    /// (see `prepare::resolve_name_or_builtin`), so this fallback is also what makes
-    /// late-binding patterns work:
-    ///
-    /// ```python
-    /// def f(): return sum(...)   # uses builtin sum
-    /// f()
-    /// def sum(*args): return 42  # later module-level shadow
-    /// f()                        # picks up the user-defined sum
-    /// ```
-    ///
-    /// The first call hits `globals[sum_slot] = Undefined` and falls back here to
-    /// the builtin; once `def sum` runs, the slot holds the user function and the
-    /// fallback isn't taken anymore.
+    /// Resolves a builtin for a namespace backed by an explicit globals dict.
     fn builtin_for_name(&self, name_id: StringId) -> Option<Value> {
         self.interns.builtin_name(name_id).map(BuiltinName::value)
     }
@@ -2871,12 +2850,10 @@ impl<'h> VM<'h> {
 
     /// Loads a global variable and pushes it onto the stack.
     ///
-    /// When the variable is undefined, falls back to builtin resolution (see
-    /// [`builtin_for_name`]) before yielding `NameLookup` so the host can supply
-    /// an external binding.
+    /// A builtin or module dunder takes precedence over a host name lookup.
     #[inline]
     fn load_global(&mut self, slot: u16) -> Result<Option<FrameExit>, RunError> {
-        let value = self.globals[slot as usize].clone_with_heap(self);
+        let value = self.globals.load(usize::from(slot), self.heap);
 
         // Check for undefined value — raise appropriate error or yield to host
         if matches!(value, Value::Undefined) {
@@ -2886,10 +2863,6 @@ impl<'h> VM<'h> {
                 // No name available — raise NameError directly
                 return Err(self.name_error(slot, None));
             };
-            if let Some(builtin) = self.builtin_for_name(name_id) {
-                self.push(builtin);
-                return Ok(None);
-            }
             if let Some(value) = self.module_dunder(name_id) {
                 self.push(value);
                 return Ok(None);
@@ -2921,25 +2894,26 @@ impl<'h> VM<'h> {
     #[inline]
     fn store_global(&mut self, slot: u16) {
         let value = self.pop();
-        self.set_global_slot(slot, value);
+        self.set_global_slot(usize::from(slot), value);
     }
 
     /// Binds `value` at a global slot, releasing what the slot held.
-    fn set_global_slot(&mut self, slot: u16, value: Value) {
-        let old_value = mem::replace(&mut self.globals[slot as usize], value);
-        old_value.drop_with(self);
+    #[inline]
+    pub(crate) fn set_global_slot(&mut self, slot: usize, value: Value) {
+        self.globals.bind(slot, value, self.heap);
     }
 
-    /// Deletes a global variable (sets it to `Undefined`).
-    ///
-    /// Raises `NameError` if the slot is already `Undefined`.
+    /// Clears the binding and recovers its builtin fallback from the name table.
+    pub(crate) fn clear_global_slot(&mut self, slot: u16) {
+        let builtin = self.global_name(slot).and_then(|name| self.interns.builtin_name(name));
+        self.globals.unbind(usize::from(slot), builtin, self.heap);
+    }
+
     fn delete_global(&mut self, slot: u16) -> RunResult<()> {
-        if matches!(self.globals[slot as usize], Value::Undefined) {
-            let name = self.global_name(slot);
-            return Err(self.name_error(slot, name));
+        if self.globals.get(usize::from(slot)).is_none() {
+            return Err(self.name_error(slot, self.global_name(slot)));
         }
-        let old_value = mem::replace(&mut self.globals[slot as usize], Value::Undefined);
-        old_value.drop_with(self);
+        self.clear_global_slot(slot);
         Ok(())
     }
 

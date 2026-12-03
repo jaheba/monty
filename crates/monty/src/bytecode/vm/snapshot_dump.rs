@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 
-use super::{CaughtException, ExecutionState, ModuleCache, Scheduler, SerializedFrame, VMSnapshot};
+use super::{CaughtException, ExecutionState, GlobalSlots, ModuleCache, Scheduler, SerializedFrame, VMSnapshot};
 use crate::{os_dispatch::PendingEffect, types::SessionRandom, value::Value};
 
 /// Both halves of a suspended one-shot run, serialized as the legacy `vm_state` map.
@@ -58,7 +58,7 @@ impl Serialize for SnapshotDumpRef<'_> {
 #[serde(rename = "VMSnapshot")]
 struct DumpedExecution {
     stack: Vec<Value>,
-    globals: Vec<Value>,
+    globals: GlobalSlots,
     frames: Vec<SerializedFrame>,
     exception_stack: Vec<CaughtException>,
     instruction_ip: usize,

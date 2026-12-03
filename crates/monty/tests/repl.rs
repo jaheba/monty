@@ -308,6 +308,46 @@ fn repl_function_late_binds_user_def_over_builtin() {
     assert_eq!(feed_run_print(&mut repl, "call_sum()").unwrap(), MontyObject::int(42));
     feed_run_print(&mut repl, "del sum").unwrap();
     assert_eq!(feed_run_print(&mut repl, "call_sum()").unwrap(), MontyObject::int(6));
+    assert_eq!(
+        feed_run_print(&mut repl, "'sum' in locals()").unwrap(),
+        MontyObject::bool(false)
+    );
+    assert_eq!(
+        feed_run_print(&mut repl, "del sum").unwrap_err().exc_type(),
+        ExcType::NameError,
+    );
+
+    assert_eq!(
+        feed_run_print(&mut repl, "sum = sum\n'sum' in locals()").unwrap(),
+        MontyObject::bool(true),
+    );
+}
+
+#[test]
+fn repl_builtin_fallback_survives_suspended_dump() {
+    let (repl, _) = init_repl(
+        "def use_builtins():\n    count = len\n    return sum([1, 2, 3]), count([0, 1])\nsum = lambda items: 42",
+    );
+    let progress = repl
+        .feed_start(
+            "host_call()\nbefore = use_builtins()\ndel sum\nbefore, use_builtins()",
+            vec![],
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+    let call = round_trip_progress(&progress).into_function_call().unwrap();
+    let (_, value) = call
+        .resume(MontyObject::none(), PrintWriter::Stdout)
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    assert_eq!(
+        value,
+        MontyObject::tuple([
+            MontyObject::tuple([MontyObject::int(42), MontyObject::int(2)]),
+            MontyObject::tuple([MontyObject::int(6), MontyObject::int(2)]),
+        ])
+    );
 }
 
 /// Similar to `repl_function_late_binds_user_def_over_builtin`, but for

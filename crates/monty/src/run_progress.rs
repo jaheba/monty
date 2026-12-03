@@ -538,14 +538,12 @@ fn resume_lookup(
                 // Cache the resolved value in the appropriate slot
                 let slot_idx = *namespace_slot as usize;
                 let cloned = value.clone_with_heap(vm);
-                let slot = if *is_global {
-                    &mut vm.globals[slot_idx]
+                if *is_global {
+                    vm.set_global_slot(slot_idx, cloned);
                 } else {
-                    let stack_base = vm.current_stack_base();
-                    &mut vm.stack[stack_base + slot_idx]
-                };
-                let old = mem::replace(slot, cloned);
-                old.drop_with(vm);
+                    let slot = vm.current_stack_base() + slot_idx;
+                    mem::replace(&mut vm.stack[slot], cloned).drop_with(vm);
+                }
             }
             value
         }
