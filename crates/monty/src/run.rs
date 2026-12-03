@@ -11,6 +11,8 @@ use monty_types::{
 pub use monty_types::{CompileOptions, OsPolicy};
 use ruff_python_stdlib::identifiers::is_identifier;
 
+#[cfg(feature = "ref-count-return")]
+use crate::value::Value;
 use crate::{
     bytecode::{Code, CodeBuilder, Compiler, ExecutionState, FrameExit, Opcode, SuspendedExecution, VM},
     defer_drop_mut,
@@ -27,7 +29,6 @@ use crate::{
         resume_with_result,
     },
     types::str::StringRepr,
-    value::Value,
     virtual_path::{canonical_cwd, posix_join},
 };
 
@@ -641,9 +642,7 @@ impl Executor {
 
             for (namespace_id, name_id) in vm.global_names.iter() {
                 let idx = namespace_id.index();
-                if idx < vm.globals.len()
-                    && let Value::Ref(id) = &vm.globals[idx]
-                {
+                if let Some(Value::Ref(id)) = vm.globals.get(idx) {
                     counts.insert(vm.interns.get_str(name_id).to_owned(), vm.heap.get_refcount(*id));
                     roots.push(*id);
                 }
@@ -682,8 +681,7 @@ impl Executor {
 
     /// Creates turn-persistent state for a fresh execution of this program.
     pub(crate) fn execution_state(&self) -> ExecutionState {
-        let globals = (0..self.namespace_size()).map(|_| Value::Undefined).collect();
-        ExecutionState::new(globals, Arc::clone(&self.program.cwd))
+        ExecutionState::new(Arc::clone(&self.program.cwd))
     }
 }
 
@@ -696,7 +694,7 @@ impl Program {
         tables: &mut SessionTables,
         test: impl for<'h> FnOnce(&mut VM<'h>) -> R,
     ) -> R {
-        let state = ExecutionState::new(Vec::new(), Arc::clone(&self.cwd));
+        let state = ExecutionState::new(Arc::clone(&self.cwd));
         defer_drop_mut!(state, heap);
         HeapReader::with(heap, &mut (self, tables, state), |reader, (program, tables, state)| {
             let mut vm = VM::new(state, tables, program, reader, PrintWriter::Disabled);
@@ -803,7 +801,7 @@ fn populate_inputs(inputs: Vec<MontyObject>, vm: &mut VM<'_>) -> Result<(), Mont
         let value = input
             .to_value(vm)
             .map_err(|e| MontyException::runtime_error(format!("invalid input type: {e}")))?;
-        vm.globals[i] = value;
+        vm.set_global_slot(i, value);
     }
     Ok(())
 }

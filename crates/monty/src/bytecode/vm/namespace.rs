@@ -326,9 +326,9 @@ impl<'h> VM<'h> {
         let mut dict_guard = DropGuard::new(Value::Ref(dict_id), self);
         let (_, this) = dict_guard.as_parts_mut();
         for slot in 0..this.global_names.len() {
-            if !matches!(this.globals[slot], Value::Undefined) {
+            if let Some(value) = this.globals.get(slot) {
                 let name_id = this.global_names.names()[slot];
-                let value = this.globals[slot].clone_with_heap(this.heap);
+                let value = value.clone_with_heap(this.heap);
                 this.namespace_set(dict_id, name_id, value)?;
             }
         }
@@ -357,9 +357,9 @@ impl<'h> VM<'h> {
         {
             if globals == FrameGlobals::Slots
                 && self.frame_globals_first()
-                && !matches!(self.globals[usize::from(slot)], Value::Undefined)
+                && let Some(value) = self.globals.get(usize::from(slot))
             {
-                let value = self.globals[usize::from(slot)].clone_with_heap(self.heap);
+                let value = value.clone_with_heap(self.heap);
                 self.push(value);
                 return Ok(None);
             }
@@ -370,12 +370,11 @@ impl<'h> VM<'h> {
         }
         match globals {
             FrameGlobals::Slots if flags & NAME_REQUIRE_BINDING != 0 => {
-                let value = &self.globals[usize::from(slot)];
-                if matches!(value, Value::Undefined) {
-                    Err(self.name_error(slot, Some(name_id)))
-                } else {
+                if let Some(value) = self.globals.get(usize::from(slot)) {
                     self.push(value.clone_with_heap(self.heap));
                     Ok(None)
+                } else {
+                    Err(self.name_error(slot, Some(name_id)))
                 }
             }
             FrameGlobals::Slots if flags & NAME_CALLABLE != 0 && stringify.is_none() && !without_host => {
@@ -511,7 +510,7 @@ impl<'h> VM<'h> {
         match self.frame_namespace() {
             (_, Some(locals)) if flags & NAME_GLOBAL_ONLY == 0 => self.namespace_set(locals, name_id, value),
             (FrameGlobals::Slots, _) => {
-                self.set_global_slot(slot, value);
+                self.set_global_slot(usize::from(slot), value);
                 Ok(())
             }
             (FrameGlobals::Dict(dict), _) => self.namespace_set(dict, name_id, value),

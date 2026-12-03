@@ -221,7 +221,7 @@ pub(crate) fn compile_and_push(
             let (namespace, vm) = namespace_guard.into_parts();
             let pushed = vm.push_snippet_frame(func_id, Some(overlay), namespace);
             if pushed.is_ok() {
-                vm.globals.resize_with(vm.global_names.len(), || Value::Undefined);
+                vm.globals.ensure_len(vm.global_names.len());
             } else {
                 vm.global_names.truncate(globals_len);
             }

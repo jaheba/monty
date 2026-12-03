@@ -215,6 +215,28 @@ def min(*args):
 assert call_min() == 'shadowed'
 
 
+# === Shadow and delete a builtin after its first use ===
+
+
+def read_len():
+    return len
+
+
+def call_len():
+    return len([1, 2])
+
+
+assert read_len()([1]) == 1
+assert call_len() == 2
+assert 'len' not in locals()
+len = lambda items: 42
+assert read_len()([]) == 42
+assert call_len() == 42
+del len
+assert call_len() == 2
+assert read_len()([]) == 0
+
+
 # === Module-scope shadowing builtins ===
 
 assert max(1, 2) == 2

@@ -9,9 +9,8 @@ use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
 
 use super::{CompileOptions, Executor, Heap, Interns, MontyRepl, NameMap, OsPolicy, ReplResolveFutures, ReplSnapshot};
 use crate::{
-    bytecode::{ExecutionState, ModuleCache, SnapshotDumpRef, SuspendedExecution},
+    bytecode::{ExecutionState, GlobalSlots, ModuleCache, SnapshotDumpRef, SuspendedExecution},
     types::SessionRandom,
-    value::Value,
 };
 
 /// The idle session or the session metadata of a suspended snippet.
@@ -35,7 +34,7 @@ pub(super) struct DumpedRepl {
     future_annotations: bool,
     #[serde(deserialize_with = "crate::dump_upgrade::names::deserialize_heap")]
     heap: Heap,
-    globals: Vec<Value>,
+    globals: GlobalSlots,
 }
 
 impl From<DumpedRepl> for MontyRepl {
@@ -83,7 +82,7 @@ impl Serialize for ReplDumpRef<'_> {
         let repl = self.repl;
         let placeholder;
         let state = if let Some(snippet) = self.snippet {
-            placeholder = ExecutionState::new(Vec::new(), Arc::clone(&snippet.program.cwd));
+            placeholder = ExecutionState::new(Arc::clone(&snippet.program.cwd));
             &placeholder
         } else {
             &repl.state

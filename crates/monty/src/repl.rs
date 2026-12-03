@@ -11,7 +11,7 @@
 
 mod dump;
 
-use std::{mem, sync::Arc};
+use std::sync::Arc;
 
 use ahash::AHashMap;
 use monty_types::{
@@ -122,7 +122,7 @@ impl MontyRepl {
             legacy_binary_writes: false,
             future_annotations: false,
             heap,
-            state: ExecutionState::new(Vec::new(), Arc::from(DEFAULT_CWD)),
+            state: ExecutionState::new(Arc::from(DEFAULT_CWD)),
         }
     }
 
@@ -279,8 +279,6 @@ impl MontyRepl {
         };
         this.future_annotations = executor.program.module_code.future_annotations();
 
-        this.ensure_globals_size(executor.namespace_size());
-
         this.heap.tracker.on_feed_start();
         match HeapReader::with(
             &mut this.heap,
@@ -357,8 +355,6 @@ impl MontyRepl {
         )?;
         self.future_annotations = executor.program.module_code.future_annotations();
 
-        self.ensure_globals_size(executor.namespace_size());
-
         self.heap.tracker.on_feed_start();
         let result = HeapReader::with(
             &mut self.heap,
@@ -412,7 +408,7 @@ impl MontyRepl {
             return Err(RunError::from(ExcType::name_error(name))
                 .into_python_exception(&self.interns, |fname| self.sources.get(fname).map(|source| &**source)));
         };
-        if matches!(self.state.globals.get(slot_idx.index()), None | Some(Value::Undefined)) {
+        if self.state.globals.get(slot_idx.index()).is_none() {
             return Err(RunError::from(ExcType::name_error(name))
                 .into_python_exception(&self.interns, |fname| self.sources.get(fname).map(|source| &**source)));
         }
@@ -439,7 +435,6 @@ impl MontyRepl {
         )?;
         self.sources.insert(input_script_name, executor.program.code.clone());
 
-        self.ensure_globals_size(executor.namespace_size());
         // A host-driven call is its own unit of work, so it opens a fresh feed.
         self.heap.tracker.on_feed_start();
         let result = HeapReader::with(
@@ -448,15 +443,14 @@ impl MontyRepl {
             |reader, (executor, state, print)| {
                 let vm = &mut VM::new(state, &mut executor.tables, &executor.program, reader, print.reborrow());
 
-                let args_slot = executor.program.input_slots[0].index();
+                let args_slot = executor.program.input_slots[0];
                 let result = match convert_args(args, vm) {
                     Ok(args) => {
                         let (args, kwargs) = args.into_parts();
                         debug_assert!(kwargs.is_empty(), "host function calls only have positional arguments");
                         kwargs.drop_with(vm);
                         let args_tuple = allocate_tuple(args.collect(), vm.heap);
-                        let old = mem::replace(&mut vm.globals[args_slot], args_tuple);
-                        old.drop_with(vm);
+                        vm.set_global_slot(args_slot.index(), args_tuple);
 
                         let mut run_result = vm.run_external();
                         loop {
@@ -497,7 +491,7 @@ impl MontyRepl {
 
                 // The call may have bound new globals (`exec()` in the function),
                 // so the whole namespace is kept; only the argument tuple goes.
-                mem::replace(&mut vm.globals[args_slot], Value::Undefined).drop_with(vm);
+                vm.set_global_slot(args_slot.index(), Value::Undefined);
                 result
             },
         );
@@ -515,8 +509,12 @@ impl MontyRepl {
         self.global_names
             .iter()
             .filter_map(|(ns_id, name_id)| {
-                let idx = ns_id.index();
-                if idx < self.state.globals.len() && is_callable(&self.state.globals[idx], &self.heap) {
+                if self
+                    .state
+                    .globals
+                    .get(ns_id.index())
+                    .is_some_and(|value| is_callable(value, &self.heap))
+                {
                     Some(self.interns.get_str(name_id))
                 } else {
                     None
@@ -531,10 +529,10 @@ impl MontyRepl {
         let Some(name_id) = self.interns.get_string_id_by_name(name) else {
             return false;
         };
-        self.global_names.get(name_id).is_some_and(|ns_id| {
-            let idx = ns_id.index();
-            idx < self.state.globals.len() && is_callable(&self.state.globals[idx], &self.heap)
-        })
+        self.global_names
+            .get(name_id)
+            .and_then(|slot| self.state.globals.get(slot.index()))
+            .is_some_and(|value| is_callable(value, &self.heap))
     }
 
     /// Takes the session's compiler tables back from a finished snippet's executor.
@@ -549,16 +547,6 @@ impl MontyRepl {
         let SessionTables { global_names, interns } = executor.tables;
         self.global_names = global_names;
         self.interns = interns;
-    }
-
-    /// Grows the globals vector to at least `size` slots.
-    ///
-    /// Newly introduced slots are initialized to `Undefined` to keep slot alignment
-    /// with the compiler's global-name map.
-    fn ensure_globals_size(&mut self, size: usize) {
-        if self.state.globals.len() < size {
-            self.state.globals.resize_with(size, || Value::Undefined);
-        }
     }
 
     /// The filename the next snippet will run as, which a host can name in a
@@ -1290,8 +1278,7 @@ fn inject_inputs_into_vm(
     defer_drop!(values, vm);
     for (&slot, id) in program.input_slots.iter().zip(input_ids) {
         let value = values[id.index()].clone_with_heap(vm.heap);
-        let old = mem::replace(&mut vm.globals[slot.index()], value);
-        old.drop_with(vm);
+        vm.set_global_slot(slot.index(), value);
     }
     Ok(())
 }
