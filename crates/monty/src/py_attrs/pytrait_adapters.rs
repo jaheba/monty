@@ -2,7 +2,7 @@
 
 use crate::{
     args::ArgValues,
-    bytecode::VM,
+    bytecode::{CallResult, VM},
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     expressions::CmpOperator,
     heap::{DropWithContext, HeapObjectRead},
@@ -63,6 +63,10 @@ pub(crate) fn length<'h>(receiver: &impl PyTrait<'h>, vm: &VM<'h>) -> RunResult<
     i64::try_from(len)
         .map(Value::Int)
         .map_err(|_| ExcType::overflow_c_ssize_t())
+}
+
+pub(crate) fn next<'h>(receiver: &mut impl PyTrait<'h>, vm: &mut VM<'h>) -> RunResult<CallResult> {
+    receiver.py_next(vm)?.ok_or_else(ExcType::stop_iteration)
 }
 
 pub(crate) fn hash<'h>(receiver: &impl PyTrait<'h>, vm: &mut VM<'h>) -> RunResult<Value> {

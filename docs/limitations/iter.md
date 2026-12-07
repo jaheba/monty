@@ -4,7 +4,8 @@
     suspend in user `__iter__` or `__next__` methods, in generator bodies (see [generators.md](generators.md)), or in
     callbacks reached through `map` and `filter`.
     An external or OS call raises `NotImplementedError` inside the method or callback, where it can be caught.
-    This restriction does not apply to `for`, comprehensions, direct `iter()`/`next()`, or `functools.reduce()`.
+    Direct calls to `iter()`, `next()` and the iterator methods can suspend, as can `for`, comprehensions and
+    `functools.reduce()`.
 
 - `iter(callable, sentinel)` runs `callable` synchronously, so one that calls an external/OS function cannot suspend and
     raises `NotImplementedError`, like `sorted(key=...)`.
@@ -15,8 +16,8 @@
 - `-t` accepts `for x in obj` (though not `a, b = obj`) for a class that opts out of iteration with `__iter__ = None`,
     which raises `TypeError` at runtime as it does in CPython.
 
-- Built-in iterators do not expose their dunders as attributes: `hasattr(iter([1]), '__iter__')` is `False`, where
-    CPython reports `True`. Iteration itself works; only attribute lookup of the dunder differs. This covers every
-    built-in iterator, including `map`, `filter` and the `itertools` adaptors.
+- For native iterators such as list iterators and generators, bound `__iter__` and `__next__` methods report
+    `'builtin_function_or_method'` (CPython: `'method-wrapper'`).
+    Unbound methods report `'method_descriptor'` (CPython: `'wrapper_descriptor'`).
 
 - Iterator-specific attributes such as `__length_hint__` are not exposed.
