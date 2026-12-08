@@ -35,6 +35,14 @@ let DatetimeArgs { year, month, day, hour, tzinfo } =
     DatetimeArgs::from_args(args, vm)?;
 ```
 
+The returned struct owns its fields.
+With `crate::heap::DropWithContext` in scope, use `with_defer_drop` to read the fields or
+`with_defer_drop_mut` to modify or take them.
+For example, `unicodedata.name` uses `|NameArgs { chr, default }, vm|` to read `chr`.
+If the character has no name, `default.take()` transfers a supplied default to the result.
+For a field of type `Value`, `take()` moves out the value and leaves `Value::Undefined` in the field.
+The guard releases the remaining fields when the closure returns, including on error.
+
 Fields must appear in Python signature order:
 `[pos_only…] [pos_or_keyword…] [varargs] [kw_only…] [varkwargs]`, with
 required fields before optional ones in each region. Field types must
