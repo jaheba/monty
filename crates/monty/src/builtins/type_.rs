@@ -287,7 +287,7 @@ pub(crate) fn reject_metaclass_hooks(metaclass_id: HeapId, names: &[&str], vm: &
     for name in names {
         // Ancestor namespaces can acquire hooks after the metaclass was created.
         if class
-            .try_lookup(name, vm.heap, vm.interns, |index| tracker.check_time_every(index))?
+            .try_lookup_str(name, vm.heap, vm.interns, |index| tracker.check_time_every(index))?
             .is_some()
         {
             return Err(ExcType::not_implemented(format!("custom metaclass {name} is not supported")).into());

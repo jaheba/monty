@@ -30,6 +30,7 @@ use crate::{
         instance::{class_dunder, class_name, instance_attr},
         key_hash::plain_hash,
         py_trait::PyObjectIdentity,
+        str::PyStr,
     },
     value::Value,
 };
@@ -528,7 +529,8 @@ fn snapshot_field_inits(method_id: HeapId, slots: &[Option<Value>], vm: &VM<'_>)
 /// doing. A hook removed since decoration raises `AttributeError`; its return
 /// value is discarded.
 fn run_post_init(instance_id: HeapId, vm: &mut VM<'_>) -> RunResult<()> {
-    let Some(post_init) = instance_attr(instance_id, "__post_init__", vm)? else {
+    let name = vm.interns.intern_static(StaticStrings::PostInit);
+    let Some(post_init) = instance_attr(instance_id, name, vm)? else {
         let class_name = class_name(instance_class(instance_id, vm), vm.heap, vm.interns).into_owned();
         return Err(ExcType::attribute_error(&class_name, "__post_init__"));
     };
@@ -555,7 +557,7 @@ fn store_fields(
     };
     for i in 0..values.len() {
         let name = Value::InternString(names[i]);
-        if let Some(member) = descriptor::data_member(instance.get(vm.heap).class(), vm.interns.get_str(names[i]), vm) {
+        if let Some(member) = descriptor::data_member(instance.get(vm.heap).class(), &PyStr::Interned(names[i]), vm) {
             defer_drop!(member, vm);
             let value = mem::replace(&mut values[i], Value::None);
             vm.heap.inc_ref(instance_id);
@@ -702,13 +704,12 @@ pub(crate) fn dataclass_eq(
     // the host stack.
     let mut guard = vm.recursion_guard()?;
     let vm = &mut *guard;
-    for name_id in field_names {
-        let field_name = vm.interns.get_str(*name_id).to_owned();
+    for &name_id in field_names {
         // Both reads are guarded so a failing comparison below (or an early
         // return) cannot strand either value.
-        let a = instance_attr(self_id, &field_name, vm)?;
+        let a = instance_attr(self_id, name_id, vm)?;
         defer_drop!(a, vm);
-        let b = instance_attr(other_id, &field_name, vm)?;
+        let b = instance_attr(other_id, name_id, vm)?;
         defer_drop!(b, vm);
         match (a, b) {
             (Some(a), Some(b)) if !a.py_eq_operator(b, vm)? => return Ok(Some(false)),
@@ -717,7 +718,7 @@ pub(crate) fn dataclass_eq(
             // that resolves nowhere raises rather than comparing unequal.
             _ => {
                 let class_name = class_name(class_id, vm.heap, vm.interns).into_owned();
-                return Err(ExcType::attribute_error(&class_name, &field_name));
+                return Err(ExcType::attribute_error(&class_name, vm.interns.get_str(name_id)));
             }
         }
     }
@@ -737,13 +738,12 @@ pub(crate) fn dataclass_hash(self_id: HeapId, field_names: &[StringId], vm: &mut
     let vm = &mut *guard;
     // Same walk as `Tuple::py_hash`, so `hash(Point(1, 2)) == hash((1, 2))`.
     let mut hasher = DefaultHasher::new();
-    for name_id in field_names {
-        let field_name = vm.interns.get_str(*name_id).to_owned();
-        let value = instance_attr(self_id, &field_name, vm)?;
+    for &name_id in field_names {
+        let value = instance_attr(self_id, name_id, vm)?;
         defer_drop!(value, vm);
         let Some(value) = value else {
             let class_name = class_name(class_id, vm.heap, vm.interns).into_owned();
-            return Err(ExcType::attribute_error(&class_name, &field_name));
+            return Err(ExcType::attribute_error(&class_name, vm.interns.get_str(name_id)));
         };
         plain_hash(value, vm)?.hash(&mut hasher);
     }
@@ -771,8 +771,9 @@ pub(crate) fn dataclass_repr_fmt(
     // whose `__repr__` mutates a later one is observed, exactly as CPython's
     // generated f-string does. A field that resolves nowhere raises.
     let result = write_dataclass_repr(f, &name, field_names.len(), vm, heap_ids, |i, vm| {
-        let field_name = vm.interns.get_str(field_names[i]).to_owned();
-        match instance_attr(self_id, &field_name, vm)? {
+        let name_id = field_names[i];
+        let field_name = vm.interns.get_str(name_id).to_owned();
+        match instance_attr(self_id, name_id, vm)? {
             Some(value) => Ok((field_name, Some(value))),
             None => Err(ExcType::attribute_error(&name, &field_name)),
         }

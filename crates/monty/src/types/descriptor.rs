@@ -7,7 +7,7 @@
 use super::{
     Dict, TupleVec, Type, bind_method,
     builtin_descriptor::{self, DescriptorMethod},
-    instance::{class_defines, class_dunder, class_dunder_hashed, class_member, implicit_receiver, is_method_value},
+    instance::{class_defines, class_member, implicit_receiver, is_method_value},
     str::PyStr,
 };
 use crate::{
@@ -17,7 +17,6 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
-    hash::{HashValue, hash_python_str},
     heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId},
     intern::StaticStrings,
     modules::{ModuleFunctions, dataclasses},
@@ -171,18 +170,8 @@ impl AttributeResolution<'_> {
     }
 }
 
-/// Apply read precedence once: data getter, instance storage, then the class member.
-pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> AttributeResolution<'a> {
-    resolve_instance_hashed(id, name, hash_python_str(name), vm)
-}
-
-/// Resolve an instance attribute whose canonical string hash is known already.
-pub(crate) fn resolve_instance_hashed<'a>(
-    id: HeapId,
-    name: &str,
-    hash: HashValue,
-    vm: &'a VM<'_>,
-) -> AttributeResolution<'a> {
+/// Resolves an instance attribute in descriptor order, reusing the name's hash.
+pub(crate) fn resolve_instance<'a, 'h>(id: HeapId, name: &PyStr<'h>, vm: &'a VM<'h>) -> AttributeResolution<'a> {
     let HeapData::Instance(instance) = vm.heap.get(id) else {
         unreachable!("instance resolver requires an instance")
     };
@@ -190,18 +179,19 @@ pub(crate) fn resolve_instance_hashed<'a>(
     let HeapData::Class(class) = vm.heap.get(class_id) else {
         unreachable!("instance owns its class")
     };
-    let stored = instance.attrs().get_by_str_hashed(name, hash, vm.heap, vm.interns);
+    let stored = instance.attrs().get_by_py_str(name, vm);
     if (class.descriptor_free() || class.data_descriptor_free())
         && let Some(value) = stored
     {
         return AttributeResolution::Value(value);
     }
-    let member = match name {
+    let text = name.as_str(vm);
+    let member = match text {
         // `__qualname__` belongs to the type object, never inherited by instances.
         "__qualname__" => None,
         // Each class defines its own `__module__`; older dumps without one fall back below.
-        "__module__" => class.namespace().get_by_str_hashed(name, hash, vm.heap, vm.interns),
-        _ => class_dunder_hashed(class_id, name, hash, vm),
+        "__module__" => class.namespace().get_by_py_str(name, vm),
+        _ => class.lookup(name, vm),
     };
     let getter = !class.descriptor_free() && member.is_some_and(|member| has_get(member, vm));
     // A setter alone never overrides a read; only a data descriptor with a getter does.
@@ -216,23 +206,26 @@ pub(crate) fn resolve_instance_hashed<'a>(
     } else {
         match member {
             Some(member) if getter => AttributeResolution::Getter(member),
-            Some(member) if is_method_value(member, vm) => match implicit_receiver(name, id, class_id) {
+            Some(member) if is_method_value(member, vm) => match implicit_receiver(text, id, class_id) {
                 Some(receiver) => AttributeResolution::Method(member, receiver),
                 None => AttributeResolution::Value(member),
             },
             Some(member) => AttributeResolution::Value(member),
-            None if name == "__class__" => AttributeResolution::Class(class_id),
-            None if name == "__module__" => AttributeResolution::DefaultModule,
-            None => object_method(name).map_or(AttributeResolution::Missing, |f| {
-                AttributeResolution::ObjectMethod(f, implicit_receiver(name, id, class_id))
+            None if text == "__class__" => AttributeResolution::Class(class_id),
+            None if text == "__module__" => AttributeResolution::DefaultModule,
+            None => object_method(text).map_or(AttributeResolution::Missing, |f| {
+                AttributeResolution::ObjectMethod(f, implicit_receiver(text, id, class_id))
             }),
         }
     }
 }
 
 /// Class reads bind descriptors with no instance; ordinary functions stay unbound.
-pub(crate) fn resolve_class<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> AttributeResolution<'a> {
-    match class_dunder(id, name, vm) {
+pub(crate) fn resolve_class<'a, 'h>(id: HeapId, name: &PyStr<'h>, vm: &'a VM<'h>) -> AttributeResolution<'a> {
+    let HeapData::Class(class) = vm.heap.get(id) else {
+        return AttributeResolution::Missing;
+    };
+    match class.lookup(name, vm) {
         Some(member) if has_get(member, vm) => AttributeResolution::Getter(member),
         Some(member) => AttributeResolution::Value(member),
         None => AttributeResolution::Missing,
@@ -240,14 +233,17 @@ pub(crate) fn resolve_class<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> Attri
 }
 
 /// Select a mutation descriptor for every write entry point, without executing its hook.
-pub(crate) fn data_member(class: HeapId, name: &str, vm: &VM<'_>) -> Option<Value> {
-    if class_descriptor_free(class, vm) {
-        None
-    } else {
-        class_dunder(class, name, vm)
-            .filter(|member| is_data(member, vm))
-            .map(|member| member.clone_with_heap(vm.heap))
+pub(crate) fn data_member<'h>(class: HeapId, name: &PyStr<'h>, vm: &VM<'h>) -> Option<Value> {
+    let HeapData::Class(class) = vm.heap.get(class) else {
+        return None;
+    };
+    if class.descriptor_free() {
+        return None;
     }
+    class
+        .lookup(name, vm)
+        .filter(|member| is_data(member, vm))
+        .map(|member| member.clone_with_heap(vm.heap))
 }
 
 /// The sandbox class whose namespace supplies an instance's descriptor hooks.
@@ -473,7 +469,7 @@ pub(crate) fn set_attr<'h>(object: &Value, name: &PyStr<'h>, value: Value, vm: &
         }
     }
     if let Some(class) = descriptor_class(object, vm)
-        && let Some(member) = data_member(class, name.as_str(vm), vm)
+        && let Some(member) = data_member(class, name, vm)
     {
         defer_drop!(member, vm);
         return mutate(member, object, Some(value.clone_with_heap(vm.heap)), vm);

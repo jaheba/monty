@@ -30,7 +30,7 @@ pub(crate) fn builtin_delattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
         return Err(error);
     }
     if let Some(class) = descriptor::descriptor_class(object, vm)
-        && let Some(member) = descriptor::data_member(class, attr.as_str(vm), vm)
+        && let Some(member) = descriptor::data_member(class, &attr, vm)
     {
         defer_drop!(member, vm);
         return descriptor::mutate(member, object, None, vm);

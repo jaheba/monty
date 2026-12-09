@@ -12,7 +12,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     expressions::CmpOperator,
     frozen::FrozenFunction,
-    hash::{HashValue, hash_python_str},
+    hash::hash_python_str,
     heap::{
         ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead,
         HeapReadMut, HeapReadOutput, HeapReader,
@@ -574,28 +574,23 @@ impl<'h> HeapRead<'h, Dict> {
 }
 
 impl Dict {
-    /// Gets a value from the dict by string key name (immutable lookup).
-    ///
-    /// This is an O(1) lookup that doesn't require mutable heap access.
-    /// Only works for string keys - returns None if the key is not found.
-    pub fn get_by_str(&self, key_str: &str, heap: &Heap, interns: &Interns) -> Option<&Value> {
-        self.get_by_str_hashed(key_str, hash_python_str(key_str), heap, interns)
+    /// Looks up a string key without running Python equality.
+    pub fn get_by_str(&self, key: &str, heap: &Heap, interns: &Interns) -> Option<&Value> {
+        self.table
+            .find(hash_python_str(key).raw(), |entry| {
+                json_key_equals_str(&entry.key, key, heap, interns)
+            })
+            .map(|slot| &self.table.entry(&slot).value)
     }
 
-    /// Looks up a string when its canonical hash is already available.
-    ///
-    /// `hash` must be `hash_python_str(key_str)`; any other value silently misses.
-    pub(crate) fn get_by_str_hashed(
-        &self,
-        key_str: &str,
-        hash: HashValue,
-        heap: &Heap,
-        interns: &Interns,
-    ) -> Option<&Value> {
-        debug_assert_eq!(hash, hash_python_str(key_str), "hash does not belong to {key_str:?}");
+    /// Reuses the hash cached by an interned or heap string.
+    pub(crate) fn get_by_py_str<'h>(&self, key: &PyStr<'h>, vm: &VM<'h>) -> Option<&Value> {
+        let hash = key.str_hash(vm);
+        let text = key.as_str(vm);
+        debug_assert_eq!(hash, hash_python_str(text));
         self.table
             .find(hash.raw(), |entry| {
-                json_key_equals_str(&entry.key, key_str, heap, interns)
+                json_key_equals_str(&entry.key, text, vm.heap, vm.interns)
             })
             .map(|slot| &self.table.entry(&slot).value)
     }

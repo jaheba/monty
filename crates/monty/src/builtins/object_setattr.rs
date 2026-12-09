@@ -56,7 +56,7 @@ pub fn builtin_object_setattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
         return Err(no_dict_error(object, &name, vm));
     };
 
-    if let Some(member) = descriptor::data_member(instance.get(vm.heap).class(), name.as_str(vm), vm) {
+    if let Some(member) = descriptor::data_member(instance.get(vm.heap).class(), &name, vm) {
         defer_drop!(member, vm);
         return descriptor::mutate(member, object, Some(value.clone_with_heap(vm.heap)), vm);
     }

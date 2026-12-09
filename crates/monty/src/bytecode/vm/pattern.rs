@@ -439,7 +439,7 @@ fn class_match_args(cls: &Value, nargs: usize, vm: &mut VM<'_>) -> RunResult<Mat
             ));
         }
         HeapData::Class(class) => class
-            .lookup("__match_args__", vm.heap, vm.interns)
+            .lookup_str("__match_args__", vm.heap, vm.interns)
             .map(|value| value.clone_with_heap(vm.heap)),
         // A host class only has `__match_args__` if the host sent it as a class attribute.
         HeapData::HostClassType(class) => class

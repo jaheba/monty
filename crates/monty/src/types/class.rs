@@ -15,7 +15,7 @@ use crate::{
     defer_drop,
     dump_upgrade::names::StoredNames,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    hash::{HashValue, hash_python_str, identity_hash},
+    hash::{HashValue, identity_hash},
     heap::{
         BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut,
         HeapReader, heap_read_ref_as_field_mut,
@@ -162,54 +162,44 @@ impl Class {
         &self.bases
     }
 
-    /// Looks `name` up in this class's namespace, then in each ancestor class's
-    /// in MRO order. Native ancestors carry no namespace, so they are skipped.
+    /// Looks up a member in MRO order, skipping native ancestors.
     #[must_use]
-    pub(crate) fn lookup<'h>(&'h self, name: &str, heap: &'h Heap, interns: &Interns) -> Option<&'h Value> {
-        self.lookup_hashed(name, hash_python_str(name), heap, interns)
-    }
-
-    /// [`lookup`](Self::lookup) with `name`'s canonical string hash already computed.
-    #[must_use]
-    pub(crate) fn lookup_hashed<'h>(
-        &'h self,
-        name: &str,
-        hash: HashValue,
-        heap: &'h Heap,
-        interns: &Interns,
-    ) -> Option<&'h Value> {
-        self.try_lookup_hashed(name, hash, heap, interns, |_| Ok(()))
+    pub(crate) fn lookup<'a, 'h>(&'a self, name: &PyStr<'h>, vm: &'a VM<'h>) -> Option<&'a Value> {
+        self.lookup_in_mro(vm.heap, |namespace| namespace.get_by_py_str(name, vm), |_| Ok(()))
             .unwrap_or_else(|never: Infallible| match never {})
     }
 
-    /// Looks up `name` in MRO order and calls `poll` before visiting each ancestor.
-    pub(crate) fn try_lookup<'h, E>(
+    #[must_use]
+    pub(crate) fn lookup_str<'h>(&'h self, name: &str, heap: &'h Heap, interns: &Interns) -> Option<&'h Value> {
+        self.try_lookup_str(name, heap, interns, |_| Ok(()))
+            .unwrap_or_else(|never: Infallible| match never {})
+    }
+
+    /// Calls `poll` before visiting each ancestor in lookup order.
+    pub(crate) fn try_lookup_str<'h, E>(
         &'h self,
         name: &str,
         heap: &'h Heap,
         interns: &Interns,
         poll: impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Option<&'h Value>, E> {
-        self.try_lookup_hashed(name, hash_python_str(name), heap, interns, poll)
+        self.lookup_in_mro(heap, |namespace| namespace.get_by_str(name, heap, interns), poll)
     }
 
-    /// [`try_lookup`](Self::try_lookup) hashing `name` once for every namespace in the MRO.
-    fn try_lookup_hashed<'h, E>(
+    fn lookup_in_mro<'h, E>(
         &'h self,
-        name: &str,
-        hash: HashValue,
         heap: &'h Heap,
-        interns: &Interns,
+        find: impl Fn(&'h Dict) -> Option<&'h Value>,
         mut poll: impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Option<&'h Value>, E> {
-        if let Some(value) = self.namespace.get_by_str_hashed(name, hash, heap, interns) {
+        if let Some(value) = find(&self.namespace) {
             return Ok(Some(value));
         }
         for (index, ancestor) in self.mro.iter().enumerate() {
             poll(index)?;
             if let TypeRef::Class(id) = ancestor
                 && let HeapData::Class(class) = heap.get(*id)
-                && let Some(value) = class.namespace.get_by_str_hashed(name, hash, heap, interns)
+                && let Some(value) = find(&class.namespace)
             {
                 return Ok(Some(value));
             }
@@ -414,7 +404,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
                 | "__annotate_func__"
                 | "__annotations__"
         ) && matches!(
-            descriptor::resolve_class(self.id(), attr.as_str(vm), vm),
+            descriptor::resolve_class(self.id(), attr, vm),
             descriptor::AttributeResolution::Getter(_)
         ) {
             let (args, vm) = guard.into_parts();
@@ -447,15 +437,12 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
     Ok(Some(CallResult::Value(match attr_str {
         "__class__" => class.metaclass().to_value(vm.heap),
         "__name__" => class.name.clone_with_heap(vm.heap).into_value(),
-        "__qualname__" => class
-            .namespace
-            .get_by_str("__qualname__", vm.heap, vm.interns)
-            .map_or_else(
-                || class.name.clone_with_heap(vm.heap).into_value(),
-                |value| value.clone_with_heap(vm.heap),
-            ),
+        "__qualname__" => class.namespace.get_by_py_str(attr, vm).map_or_else(
+            || class.name.clone_with_heap(vm.heap).into_value(),
+            |value| value.clone_with_heap(vm.heap),
+        ),
         "__module__" => {
-            if let Some(member) = class.namespace.get_by_str("__module__", vm.heap, vm.interns) {
+            if let Some(member) = class.namespace.get_by_py_str(attr, vm) {
                 let member = member.clone_with_heap(vm.heap);
                 if descriptor::has_get(&member, vm) {
                     defer_drop!(member, vm);
@@ -471,10 +458,10 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
         // Annotations are per class: an inherited `__annotate__` would describe the base.
         "__annotate__" | "__annotate_func__" => class
             .namespace
-            .get_by_str(attr_str, vm.heap, vm.interns)
+            .get_by_py_str(attr, vm)
             .map_or(Value::None, |value| value.clone_with_heap(vm.heap)),
         _ => {
-            if let Some(member) = class.lookup(attr_str, vm.heap, vm.interns) {
+            if let Some(member) = class.lookup(attr, vm) {
                 let member = member.clone_with_heap(vm.heap);
                 if descriptor::has_get(&member, vm) {
                     defer_drop!(member, vm);

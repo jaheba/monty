@@ -34,9 +34,9 @@ fn class_lookup_propagates_ancestor_poll_error() {
     let heap = Heap::new(16);
     let interns = Interns::new("");
     let class = metaclass(&heap);
-    assert!(class.lookup("__call__", &heap, &interns).is_none());
+    assert!(class.lookup_str("__call__", &heap, &interns).is_none());
     assert!(matches!(
-        class.try_lookup("__call__", &heap, &interns, |_| Err("stop")),
+        class.try_lookup_str("__call__", &heap, &interns, |_| Err("stop")),
         Err("stop")
     ));
 }
