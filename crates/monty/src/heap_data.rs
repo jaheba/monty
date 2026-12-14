@@ -40,7 +40,7 @@ macro_rules! heap_storage_type {
 /// renaming a variant needs an alias; hot variants take one letter to keep dumps small.
 macro_rules! heap_payloads {
     ($consumer:ident) => {
-        $consumer! {
+        extension_classes! { register_payloads $consumer
             #[serde(rename = "S")]
             Str(inline $crate::types::HeapStr),
             #[serde(rename = "B")]
@@ -186,8 +186,6 @@ macro_rules! heap_payloads {
             Union(inline $crate::types::Union),
             /// An `annotationlib.ForwardRef`, also the stringifier a `FORWARDREF` evaluation composes.
             ForwardRef(boxed $crate::types::ForwardRef),
-            /// A `pydantic.TypeAdapter` and its validator arena.
-            TypeAdapter(boxed $crate::types::TypeAdapter),
             /// A `random.Random` generator instance.
             Random(boxed $crate::types::Random),
             /// A `functools.lru_cache` / `functools.cache` wrapper.
@@ -257,7 +255,7 @@ impl HeapData {
     /// Matched exhaustively so new variants must choose.
     #[inline]
     pub(crate) fn is_gc_tracked(&self) -> bool {
-        match self {
+        extension_classes! { dispatch_extensions Self, self, |_payload| true,
             // Tracked only when it owns a `StopIteration` value; a chained exception that owns one is tracked itself.
             Self::Exception(exception) => exception.value.is_some(),
             Self::Itertools(iter) => iter.is_gc_tracked(),
@@ -305,7 +303,6 @@ impl HeapData {
             | Self::GenericAlias(_)
             | Self::Union(_)
             | Self::ForwardRef(_)
-            | Self::TypeAdapter(_)
             | Self::LruCache(_)
             | Self::Csv(_) => true,
             // Leaf types, plus iterators whose heap refs only point at leaves and so
@@ -376,7 +373,7 @@ impl HeapData {
     /// `&Heap` is available (not a full `&VM`).
     #[must_use]
     pub(crate) fn py_type(&self) -> TypeRef {
-        TypeRef::Native(match self {
+        TypeRef::Native(extension_classes! { payload_types self,
             Self::Str(_) => Type::Str,
             Self::Bytes(_) => Type::Bytes,
             Self::List(_) => Type::List,
@@ -390,7 +387,6 @@ impl HeapData {
             Self::GenericAlias(_) => Type::GenericAlias,
             Self::Union(_) => Type::Union,
             Self::ForwardRef(_) => Type::ForwardRef,
-            Self::TypeAdapter(_) => Type::TypeAdapter,
             Self::LruCache(_) => Type::LruCacheWrapper,
             Self::DictKeysView(_) => Type::DictKeys,
             Self::DictItemsView(_) => Type::DictItems,

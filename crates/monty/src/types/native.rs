@@ -17,6 +17,8 @@ use serde::{
 };
 use strum::VariantNames;
 
+#[cfg(feature = "pydantic")]
+use crate::modules::pydantic::errors::ValidationMethods;
 use crate::{
     args::ArgValues,
     builtins::{
@@ -28,11 +30,11 @@ use crate::{
     },
     bytecode::{CallResult, PyGeneratorImpl, VM},
     exception_private::{ExcType, RunResult, exc_new},
-    modules::{collections, csv, hashlib, itertools, pydantic},
+    modules::{collections, csv, hashlib, itertools},
     py_attrs::{AttrTable, NativeMethod, PyAttrs, SubtypeCall},
     types::{
         Bytes, Deque, Dict, ForwardRef, FrozenSet, List, Partial, Path, Random, Range, Set, Slice, TimeZone, Tuple,
-        TypeAdapter, builtin_descriptor, complex, date, datetime, decimal,
+        builtin_descriptor, complex, date, datetime, decimal,
         io::{BytesIo, PyBytesIoImpl, PyStringIoImpl, StringIo},
         iter::IteratorMethods,
         long_int, numeric,
@@ -125,6 +127,7 @@ impl TypeDef {
     }
 
     /// A Python-level class defined in `module`: errors print the bare name, reprs qualify it.
+    #[cfg(feature = "pydantic")]
     const fn module(mut self, module: &'static str) -> Self {
         self.module = Some(module);
         self
@@ -176,6 +179,18 @@ impl TypeDef {
     const fn ctor(mut self, ctor: Constructor) -> Self {
         self.ctor = ctor;
         self
+    }
+
+    /// Keep the shared exception identity even when its native methods are absent.
+    const fn validation_methods(self) -> Self {
+        #[cfg(feature = "pydantic")]
+        {
+            self.attrs(<ValidationMethods as PyAttrs<'static>>::TABLE)
+        }
+        #[cfg(not(feature = "pydantic"))]
+        {
+            self
+        }
     }
 
     /// Registers the attributes defined by this type.
@@ -302,7 +317,7 @@ impl Type {
     /// Permanent native type codes, independent of the table's dense discriminants.
     /// Slots 27–29 remain reserved for the former `HostClass`, `Instance` and `Exception` variants.
     pub(crate) fn legacy_index(self) -> u32 {
-        match self {
+        extension_classes! { identity_codes self,
             Self::Ellipsis => 0,
             Self::NotImplementedType => 1,
             Self::Type => 2,
@@ -474,7 +489,6 @@ impl Type {
             Self::StaticMethod => 171,
             Self::MethodDescriptor => 172,
             Self::Super => 173,
-            Self::TypeAdapter => 174,
             Self::ValidationError => 175,
             Self::PydanticSerializationError => 176,
             Self::PydanticUserError => 177,
@@ -634,7 +648,7 @@ impl<'de> Visitor<'de> for TypeVisitor {
     }
 }
 
-native_types! {
+extension_classes! { register_types
     Ellipsis("ellipsis"),
     NotImplementedType("NotImplementedType"),
     Type("type")
@@ -1096,11 +1110,6 @@ native_types! {
     ForwardRef("annotationlib.ForwardRef")
         .attrs(<super::forward_ref::PyForwardRefImpl as PyAttrs<'static>>::TABLE)
         .ctor(Constructor::Value(ForwardRef::init)),
-    /// `pydantic.TypeAdapter`, a Python class in pydantic: errors name it
-    /// `TypeAdapter`, its repr `pydantic.type_adapter.TypeAdapter`.
-    TypeAdapter("TypeAdapter")
-        .module("pydantic.type_adapter")
-        .ctor(Constructor::Value(TypeAdapter::init)),
     /// The base of every ordinary exception.
     Exception("Exception", BaseException)
         .builtin()
@@ -1369,7 +1378,7 @@ native_types! {
     /// `pydantic_core.ValidationError`, carrying its line errors as plain data.
     ValidationError("pydantic_core._pydantic_core.ValidationError", ValueError)
         .exc(ExcType::ValidationError)
-        .attrs(<pydantic::errors::ValidationMethods as PyAttrs<'static>>::TABLE),
+        .validation_methods(),
     /// `pydantic_core.PydanticSerializationError`, for a value with no JSON form.
     PydanticSerializationError("pydantic_core._pydantic_core.PydanticSerializationError", ValueError)
         .exc(ExcType::PydanticSerializationError),
@@ -1418,6 +1427,10 @@ mod tests {
     fn serialization_matches_pre_table_format() {
         let fixture = include_str!("../../tests/fixtures/builtin_type_serialization.txt");
         for line in fixture.lines().filter(|line| !line.starts_with("HostClass ")) {
+            if !cfg!(feature = "pydantic") && line == "TypeAdapter 174" {
+                assert!(Type::from_variant_name("TypeAdapter").is_none());
+                continue;
+            }
             let (variant, index) = line.split_once(' ').unwrap();
             let ty = Type::from_variant_name(variant).unwrap_or_else(|| panic!("{variant} was removed"));
             assert_eq!(ty.legacy_index(), index.parse::<u32>().unwrap(), "{variant}");

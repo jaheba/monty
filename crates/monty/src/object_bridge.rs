@@ -775,7 +775,7 @@ impl MontyTypeExt for MontyType {
         if let Some(exc_type) = ty.exc_type() {
             return Some(Self::Exception(exc_type));
         }
-        Some(match ty {
+        Some(extension_classes! { host_types ty,
             Type::Ellipsis => Self::Ellipsis,
             Type::NotImplementedType => Self::NotImplementedType,
             Type::Type => Self::Type,
@@ -843,7 +843,6 @@ impl MontyTypeExt for MontyType {
             | Type::Blake2b
             | Type::Blake2s
             | Type::MissingType
-            | Type::TypeAdapter
             | Type::DirEntry
             | Type::ScandirIterator
             | Type::WalkGenerator

@@ -25,10 +25,11 @@ use crate::{
     intern::StaticStrings,
     modules::{
         copy::{Memo, PyDeepCopy},
-        random::{RandomFunctions, random_dispatch},
+        random::{RandomFunctions, check_reseed, random_dispatch},
     },
     py_attrs::PyAttrs,
     py_value::PyValue,
+    runtime,
     types::{LazyHeapSet, PyTrait, Type, TypeRef, py_trait::PyObjectIdentity, str::PyStr},
     value::Value,
 };
@@ -59,6 +60,13 @@ impl SessionRandom {
     /// other targets use [`Self::fresh_state`]. `None` requests host entropy.
     /// Errors only if OS entropy fails.
     pub(crate) fn first_state(&mut self, target: RandomTarget, start: &RandomStart) -> RunResult<Option<Mt19937>> {
+        let fixed;
+        let start = if let Some(seed) = runtime::active().seed() {
+            fixed = RandomStart::Seed(RandomSeed::Int(seed.into()));
+            &fixed
+        } else {
+            start
+        };
         match (start, target) {
             (RandomStart::Seed(seed), RandomTarget::Global) => Ok(Some(Mt19937::from_key(&seed_key_from_seed(seed)))),
             _ => self.fresh_state(start),
@@ -148,6 +156,7 @@ impl Random {
         let random = if matches!(x, Value::None) {
             Self::default()
         } else {
+            check_reseed()?;
             Self::seeded(Mt19937::from_key(&seed_key_from_value(x, SEED_VERSION_DEFAULT, vm)?))
         };
         Ok(Value::allocate(random, vm.heap))

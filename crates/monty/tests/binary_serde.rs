@@ -377,6 +377,7 @@ n
 
 /// A live `ValidationError` keeps its line errors, snapshotted inputs and context
 /// across a dump, so its methods answer the same after restore.
+#[cfg(feature = "pydantic")]
 #[test]
 fn run_progress_round_trip_validation_error() {
     let code = "
@@ -639,6 +640,7 @@ ext_fn(0)
 
 /// A live `TypeAdapter` on the heap survives a round-trip with its arena intact:
 /// the literal choices, the dataclass it validates and its field defaults.
+#[cfg(feature = "pydantic")]
 #[test]
 fn run_progress_round_trip_preserves_type_adapter() {
     let code = r"

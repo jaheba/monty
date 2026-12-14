@@ -15,8 +15,6 @@
 //!   can simulate Monty's lower default depth on CPython too. Only allows
 //!   *lowering* the host-configured ceiling — see [`SysFunctions`].
 
-use smallvec::SmallVec;
-
 #[cfg(feature = "test-hooks")]
 use crate::{
     args::ArgValues,
@@ -26,7 +24,6 @@ use crate::{
 use crate::{
     bytecode::VM,
     intern::StaticStrings,
-    modules::StandardLib,
     types::{List, Module, NamedTuple, Tuple, long_int::INT_MAX_STR_DIGITS},
     value::{EitherStr, Marker, Value},
 };
@@ -301,7 +298,7 @@ fn int_max_str_digits() -> Value {
 
 /// Lists built-in imports from the same registry used by the import opcode.
 fn builtin_module_names(vm: &VM<'_>) -> Value {
-    let mut names: SmallVec<[&str; 32]> = StandardLib::names().collect();
+    let mut names = crate::builtin_module_names();
     names.sort_unstable();
 
     let values = names.into_iter().map(|name| Value::from_str(name, vm.heap)).collect();

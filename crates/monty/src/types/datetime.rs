@@ -76,6 +76,7 @@ impl DateTime {
     }
 
     /// The name of the attached time zone, if it has one.
+    #[cfg(feature = "pydantic")]
     pub(crate) fn timezone_name(&self) -> Option<&str> {
         self.timezone_name.as_deref()
     }
@@ -168,6 +169,7 @@ fn datetime_with_zone(
 /// Allocates a `datetime` parsed from text or a timestamp, aware with a fixed
 /// offset when `offset_seconds` is given; `None` for a year outside Python's range.
 #[expect(clippy::too_many_arguments)]
+#[cfg(feature = "pydantic")]
 pub(crate) fn allocate_parsed(
     year: i32,
     month: i32,

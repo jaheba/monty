@@ -23,13 +23,13 @@ use crate::{
         pydantic::{
             MAX_NATIVE_DEPTH,
             arena::{
-                Arena, DataclassValidator, FieldDefault, FieldValidator, LiteralValidator, NamedTupleValidator,
-                Validator, ValidatorId,
+                Arena, ArenaExt, DataclassValidator, FieldDefault, FieldValidator, LiteralValidator,
+                NamedTupleValidator, Validator, ValidatorId,
             },
             catalogue::ErrorType,
             coerce::{YEAR_ZERO_OUT_OF_RANGE, date_at_midnight, datetime_is_midnight},
             errors::{LineError, ValError, ValResult},
-            input::{ArgumentsShape, Exactness, Input, InputKind, Mapping, SeqKind, Sequence, SharedInput, State},
+            input::{ArgumentsShape, Exactness, Input, Mapping, SeqKind, Sequence, SharedInput, State},
             snapshot::repr_string,
         },
     },
@@ -634,7 +634,7 @@ fn validate_union<I: Input>(
     let (lines_out, vm) = errors.as_parts_mut();
     let kind = input.kind();
     for choice in choices {
-        if !might_match(arena, *choice, kind) {
+        if !arena.get(*choice).might_match(kind) {
             // A member the token kind rules out still contributes its type error.
             let result = input.attempt(vm, |input, vm| {
                 let mut probe = State::new(state.strict);
@@ -669,12 +669,9 @@ fn validate_union<I: Input>(
                     drop_best(&mut best, vm);
                     return Ok(value);
                 }
-                let is_best =
-                    best.as_ref()
-                        .is_none_or(|(_, cur_exactness, cur_fields)| match (*cur_fields, fields_set) {
-                            (Some(cur), Some(new)) if cur != new => cur < new,
-                            _ => *cur_exactness < exactness,
-                        });
+                let is_best = best.as_ref().is_none_or(|(_, cur_exactness, cur_fields)| {
+                    exactness.beats(fields_set, *cur_exactness, *cur_fields)
+                });
                 if is_best {
                     drop_best(&mut best, vm);
                     best = Some((value, exactness, fields_set));
@@ -717,23 +714,6 @@ fn drop_best(best: &mut Option<(Value, Exactness, Option<usize>)>, vm: &mut VM<'
     }
 }
 
-/// Whether a validator could accept an input of `kind`, for skipping union
-/// members whose token kind rules them out before they run.
-fn might_match(arena: &Arena, id: ValidatorId, kind: InputKind) -> bool {
-    match (arena.get(id), kind) {
-        (_, InputKind::Other) => true,
-        (Validator::None, kind) => kind == InputKind::Null,
-        (Validator::Nullable(_) | Validator::Union(_) | Validator::Any | Validator::Literal(_), _) => true,
-        (Validator::List(_) | Validator::Set(_) | Validator::FrozenSet(_) | Validator::Tuple { .. }, kind) => {
-            kind == InputKind::Array
-        }
-        (Validator::Dict { .. } | Validator::Dataclass(_), kind) => kind == InputKind::Object,
-        (Validator::NamedTuple(_), kind) => matches!(kind, InputKind::Array | InputKind::Object),
-        (_, InputKind::Null | InputKind::Array | InputKind::Object) => false,
-        _ => true,
-    }
-}
-
 /// Files a failed member's errors under its name.
 fn push_choice_errors(
     errors: &mut Vec<LineError>,
@@ -744,7 +724,7 @@ fn push_choice_errors(
 ) -> RunResult<()> {
     let mut lines = DropGuard::new(lines, vm);
     let (_, vm) = lines.as_parts();
-    let name = arena.union_member_name(choice, vm.heap.tracker())?;
+    let name = arena.union_member_name(choice, || arena.name(choice, vm.heap.tracker()))?;
     errors.extend(lines.into_inner().into_iter().map(|line| line.with_union_member(&name)));
     Ok(())
 }

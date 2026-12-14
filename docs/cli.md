@@ -102,9 +102,39 @@ This is how [`monty-pool`](https://crates.io/crates/monty-pool) — and through 
 runs Monty with crash isolation.
 
 It is meant to be driven by a client, not by hand.
-Normal execution flags are rejected alongside it, because a subprocess worker reads all its configuration from the
-protocol.
+The worker reads session options from the protocol and rejects normal execution flags.
 Its one flag, `--prewarm-type-checker`, has the worker build a type checker with the builtins resolved at startup and between sessions,
 so a session's first type check skips that work, at about 6 MiB per worker.
 A request arriving mid-build waits for it.
 `monty-pool` passes it to subprocess workers when [`PoolConfig::prewarm_type_checker`](api/rust/monty-pool.md#poolconfig) is set.
+
+## Linking native extensions
+
+The default build includes the Rust implementation of Pydantic.
+To omit its validators and classes, build the CLI with
+`cargo build -p monty-runtime --no-default-features --features standalone`.
+This build and the default worker cannot load each other's snapshots.
+
+Build a custom binary to add Rust modules, replace a bundled module or remove builtin functions.
+The [composed example](https://github.com/pydantic/monty/blob/main/crates/monty-runtime/examples/composed.rs)
+replaces the entire `time` module with a single function, fixes the random seed at 42 and removes `eval` and `exec`.
+Run it from the workspace root with
+
+```sh
+cargo run -p monty-runtime --example composed -- -c 'import random, time; print(random.random(), time.time())'
+```
+
+The example prints `0.6394267984578837 0.0`.
+Calling `random.seed()` or restoring a generator with `setstate()` raises `PermissionError` in this build.
+The stock CLI keeps its usual clock and entropy settings.
+
+The same definition applies to the CLI, the REPL and every checkout in the worker.
+Pass the binary path to [`PoolConfig::subprocess`](api/rust/monty-pool.md#poolconfig) in Rust
+or [`Monty(binary_path=...)`][pydantic_monty.Monty] in Python.
+Use separate pools for different definitions.
+Restore [snapshots](snapshots.md) only with a compatible worker and the same build tag.
+
+Only link Rust code you trust with the worker's privileges.
+A native function can access the host directly and can block until the pool times out.
+See [building a custom worker](https://github.com/pydantic/monty/blob/main/crates/monty-runtime/README-crate.md#building-a-custom-worker)
+for the module API and resource limits.

@@ -13,22 +13,17 @@ use ahash::AHashMap;
 use monty_types::{ResourceError, ResourceTracker};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    bytecode::VM,
-    exception_private::RunResult,
-    heap::{ContainsHeap, DropWithContext, HeapId},
-    intern::StringId,
-    modules::pydantic::MAX_NATIVE_DEPTH,
-    string_builder::StringBuilder,
-    value::Value,
-};
+use crate::input::InputKind;
+
+/// Leaves room on a 1 MiB stack for the VM and Pydantic's debug-build frames.
+pub const MAX_NATIVE_DEPTH: usize = 64;
 
 /// Index of a validator in its arena.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub(crate) struct ValidatorId(u32);
+pub struct ValidatorId(u32);
 
 impl ValidatorId {
-    pub(crate) fn index(self) -> usize {
+    fn index(self) -> usize {
         self.0 as usize
     }
 }
@@ -36,7 +31,7 @@ impl ValidatorId {
 /// One node of the validator tree. Containers hold the ids of their item
 /// validators; the leaves carry the coercion rules for one type.
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) enum Validator {
+pub enum Validator<V, K> {
     Any,
     None,
     Bool,
@@ -65,133 +60,154 @@ pub(crate) enum Validator {
     Union(Vec<ValidatorId>),
     /// `X | None`: `None` passes, anything else validates as `X`.
     Nullable(ValidatorId),
-    Literal(LiteralValidator),
-    Dataclass(DataclassValidator),
-    NamedTuple(NamedTupleValidator),
+    Literal(LiteralValidator<V>),
+    Dataclass(DataclassValidator<V, K>),
+    NamedTuple(NamedTupleValidator<V>),
 }
 
 /// `Literal[...]`: the accepted values, matched by value and type.
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct LiteralValidator {
+pub struct LiteralValidator<V> {
     /// The choices in declaration order; OWNED references.
-    pub(crate) choices: Vec<Value>,
+    pub choices: Vec<V>,
     /// `'a' or 'b'`: the `expected` context of a `literal_error`.
-    pub(crate) expected: Rc<String>,
+    pub expected: Rc<String>,
     /// `literal['a','b']`: the validator's name.
-    pub(crate) name: String,
+    pub name: String,
 }
 
 /// A stdlib `@dataclass`: its fields in signature order, validated from a dict
 /// or passed through when the input is already an instance.
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct DataclassValidator {
+pub struct DataclassValidator<V, K> {
     /// The class object; an OWNED reference, so the arena keeps the class alive.
-    pub(crate) class: Value,
+    pub class: V,
     /// The class name, which is also the validator's name.
-    pub(crate) name: String,
-    pub(crate) fields: Vec<FieldValidator>,
+    pub name: String,
+    pub fields: Vec<FieldValidator<V, K>>,
     /// Whether the class defined `__post_init__`, called after the fields are set.
-    pub(crate) post_init: bool,
+    pub post_init: bool,
 }
 
 /// One dataclass field.
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct FieldValidator {
-    pub(crate) name: StringId,
-    pub(crate) validator: ValidatorId,
-    pub(crate) default: FieldDefault,
+pub struct FieldValidator<V, K> {
+    pub name: K,
+    pub validator: ValidatorId,
+    pub default: FieldDefault<V>,
 }
 
 /// What a dataclass field gets when the input omits it.
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) enum FieldDefault {
+pub enum FieldDefault<V> {
     Required,
     /// A default value; an OWNED reference.
-    Value(Value),
+    Value(V),
     /// A `default_factory` callable; an OWNED reference.
-    Factory(Value),
+    Factory(V),
 }
 
 /// A `collections.namedtuple` class: positional or keyword arguments bound
 /// to its fields, as pydantic's `call[Point]` validator does.
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct NamedTupleValidator {
+pub struct NamedTupleValidator<V> {
     /// The class object; an OWNED reference.
-    pub(crate) class: Value,
-    pub(crate) name: String,
-    pub(crate) field_names: Vec<String>,
+    pub class: V,
+    pub name: String,
+    pub field_names: Vec<String>,
     /// How many trailing fields have defaults; the class supplies the values.
-    pub(crate) defaults: usize,
+    pub defaults: usize,
 }
 
 /// The validators of one `TypeAdapter`, with the root last built.
-#[derive(Debug, Default, Serialize, Deserialize)]
-pub(crate) struct Arena {
-    validators: Vec<Validator>,
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Arena<V, K> {
+    validators: Vec<Validator<V, K>>,
     #[serde(skip)]
     union_member_names: RefCell<AHashMap<ValidatorId, Rc<String>>>,
 }
 
-impl Arena {
-    pub(crate) fn get(&self, id: ValidatorId) -> &Validator {
+impl<V, K> Default for Arena<V, K> {
+    fn default() -> Self {
+        Self {
+            validators: Vec::new(),
+            union_member_names: RefCell::default(),
+        }
+    }
+}
+
+impl<V, K> Arena<V, K> {
+    /// Look up a validator by its index within this arena.
+    #[must_use]
+    pub fn get(&self, id: ValidatorId) -> &Validator<V, K> {
         &self.validators[id.index()]
     }
 
-    /// Appends `validator`, returning its id.
+    /// Check growth before taking ownership. The caller releases the
+    /// rejected validator with the same context that built it.
     ///
-    /// The growth is preflighted against the memory limit, since a hint whose
-    /// generics name one alias twice (`tuple[h, h]`) builds exponentially many
-    /// validators; a refused push releases `validator`.
-    pub(crate) fn push(&mut self, validator: Validator, vm: &mut VM<'_>) -> RunResult<ValidatorId> {
-        let (len, capacity) = (self.validators.len(), self.validators.capacity());
-        if let Err(err) = vm.heap.tracker().check_growth(len, capacity, size_of::<Validator>()) {
-            validator.drop_with(vm);
-            return Err(err.into());
+    /// # Panics
+    /// The arena cannot hold more than 2^32 validators.
+    pub fn try_push(
+        &mut self,
+        validator: Validator<V, K>,
+        tracker: &ResourceTracker,
+    ) -> Result<ValidatorId, (ResourceError, Validator<V, K>)> {
+        let len = self.validators.len();
+        if let Err(err) = tracker.check_growth(len, self.validators.capacity(), size_of::<Validator<V, K>>()) {
+            return Err((err, validator));
         }
         let id = ValidatorId(u32::try_from(len).expect("arena ids fit u32"));
         self.validators.push(validator);
         Ok(id)
     }
 
-    /// Reserves a slot a recursive type can refer back to while its fields are
-    /// walked; [`fill`](Self::fill) replaces the placeholder.
-    pub(crate) fn reserve(&mut self, vm: &mut VM<'_>) -> RunResult<ValidatorId> {
-        self.push(Validator::Any, vm)
-    }
-
-    pub(crate) fn fill(&mut self, id: ValidatorId, validator: Validator) {
+    /// Complete a recursive class after walking its fields.
+    pub fn fill(&mut self, id: ValidatorId, validator: Validator<V, K>) {
         self.validators[id.index()] = validator;
     }
 
-    /// pydantic's name for a validator: the type for a leaf, `list[int]` and
-    /// the like for containers, the class name for a dataclass. Names are the
-    /// `ValidationError` title and the location of a union member's errors.
-    pub(crate) fn name(&self, id: ValidatorId, tracker: &ResourceTracker) -> RunResult<String> {
-        let mut out = StringBuilder::new(tracker);
-        self.write_name(id, 1, &mut out)?;
-        out.finish_raw()
+    /// Release a partially built arena through its owner's cleanup context.
+    #[must_use]
+    pub fn into_validators(self) -> Vec<Validator<V, K>> {
+        self.validators
     }
 
-    /// Lazily shares each union location label across failed inputs.
-    pub(crate) fn union_member_name(&self, id: ValidatorId, tracker: &ResourceTracker) -> RunResult<Rc<String>> {
-        let mut names = self.union_member_names.borrow_mut();
-        if let Some(name) = names.get(&id) {
-            Ok(Rc::clone(name))
-        } else {
-            let name = Rc::new(self.name(id, tracker)?);
-            names.insert(id, Rc::clone(&name));
-            Ok(name)
+    /// Cache each union location label across failed inputs.
+    pub fn union_member_name<E>(
+        &self,
+        id: ValidatorId,
+        render: impl FnOnce() -> Result<String, E>,
+    ) -> Result<Rc<String>, E> {
+        if let Some(name) = self.union_member_names.borrow().get(&id) {
+            return Ok(Rc::clone(name));
         }
+        let name = Rc::new(render()?);
+        self.union_member_names.borrow_mut().insert(id, Rc::clone(&name));
+        Ok(name)
+    }
+
+    /// Stream a validator's name into a budgeted writer.
+    pub fn write_name(
+        &self,
+        id: ValidatorId,
+        mut write: impl FnMut(&str) -> Result<(), ResourceError>,
+    ) -> Result<(), ResourceError> {
+        self.write_nested(id, 1, &mut write)
     }
 
     /// Writes nested names without allocating a temporary string for each member.
-    fn write_name(&self, id: ValidatorId, depth: usize, out: &mut StringBuilder<'_>) -> RunResult<()> {
+    fn write_nested(
+        &self,
+        id: ValidatorId,
+        depth: usize,
+        out: &mut impl FnMut(&str) -> Result<(), ResourceError>,
+    ) -> Result<(), ResourceError> {
         if depth > MAX_NATIVE_DEPTH {
             return Err(ResourceError::Recursion {
                 limit: MAX_NATIVE_DEPTH,
                 depth,
-            }
-            .into());
+            });
         }
         let (prefix, items, sep, variadic): (&str, &[ValidatorId], &str, bool) = match self.get(id) {
             Validator::List(item) => ("list[", slice::from_ref(item), ",", false),
@@ -201,14 +217,14 @@ impl Arena {
             Validator::Union(choices) => ("union[", choices, ",", false),
             Validator::Nullable(inner) => ("nullable[", slice::from_ref(inner), ",", false),
             Validator::Dict { key, value } => {
-                out.push_str("dict[")?;
-                self.write_name(*key, depth + 1, out)?;
-                out.push(',')?;
-                self.write_name(*value, depth + 1, out)?;
-                return Ok(out.push(']')?);
+                out("dict[")?;
+                self.write_nested(*key, depth + 1, out)?;
+                out(",")?;
+                self.write_nested(*value, depth + 1, out)?;
+                return out("]");
             }
             leaf => {
-                return Ok(out.push_str(match leaf {
+                return out(match leaf {
                     Validator::Any => "any",
                     Validator::None => "none",
                     Validator::Bool => "bool",
@@ -225,61 +241,45 @@ impl Arena {
                     Validator::Dataclass(dataclass) => &dataclass.name,
                     Validator::NamedTuple(named_tuple) => &named_tuple.name,
                     _ => unreachable!("container names are handled above"),
-                })?);
+                });
             }
         };
-        out.push_str(prefix)?;
+        out(prefix)?;
         for (index, item) in items.iter().enumerate() {
             if index != 0 {
-                out.push_str(sep)?;
+                out(sep)?;
             }
-            self.write_name(*item, depth + 1, out)?;
+            self.write_nested(*item, depth + 1, out)?;
         }
         if variadic {
-            out.push_str(", ...")?;
+            out(", ...")?;
         }
-        Ok(out.push(']')?)
+        out("]")
     }
 
-    /// Invokes `on_child` for every heap id the arena owns (GC trace hook).
-    pub(crate) fn for_each_child_id(&self, mut on_child: impl FnMut(HeapId)) {
-        for validator in &self.validators {
-            validator.for_each_value(&mut |value| {
-                if let Value::Ref(id) = value {
-                    on_child(*id);
-                }
-            });
-        }
-    }
-
-    /// Hands every owned value to the heap's cleanup stack.
-    pub(crate) fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
-        for validator in &mut self.validators {
-            validator.for_each_value_mut(&mut |value| value.py_dec_ref_ids(stack));
-        }
-    }
-
-    /// A copy owning its own references to the same values, for `copy.copy`
-    /// of a `TypeAdapter`: each adapter must own its arena outright.
-    pub(crate) fn clone_with_heap(&self, vm: &VM<'_>) -> RunResult<Self> {
-        vm.heap
-            .tracker()
-            .check_allocation(self.validators.len().saturating_mul(size_of::<Validator>()))?;
+    /// Build a copy with distinct ownership of each value.
+    pub fn copy_with(&self, tracker: &ResourceTracker, clone: impl Fn(&V) -> V) -> Result<Self, ResourceError>
+    where
+        K: Copy,
+    {
+        tracker.check_allocation(self.validators.len().saturating_mul(size_of::<Validator<V, K>>()))?;
         Ok(Self {
             validators: self
                 .validators
                 .iter()
-                .map(|validator| validator.clone_with_heap(vm))
+                .map(|validator| validator.copy_with(&clone))
                 .collect(),
             union_member_names: RefCell::default(),
         })
     }
 }
 
-impl Validator {
+impl<V, K> Validator<V, K> {
     /// A copy holding new references to the values this validator owns.
-    fn clone_with_heap(&self, vm: &VM<'_>) -> Self {
-        let clone = |value: &Value| value.clone_with_heap(vm.heap);
+    fn copy_with(&self, clone: &impl Fn(&V) -> V) -> Self
+    where
+        K: Copy,
+    {
         match self {
             Self::Any => Self::Any,
             Self::None => Self::None,
@@ -339,7 +339,7 @@ impl Validator {
     }
 
     /// Visits every `Value` the validator owns, mutably.
-    fn for_each_value_mut(&mut self, visit: &mut impl FnMut(&mut Value)) {
+    fn for_each_value_mut(&mut self, visit: &mut impl FnMut(&mut V)) {
         match self {
             Self::Literal(literal) => literal.choices.iter_mut().for_each(&mut *visit),
             Self::Dataclass(dataclass) => {
@@ -356,7 +356,7 @@ impl Validator {
     }
 
     /// Visits every `Value` the validator owns.
-    fn for_each_value(&self, visit: &mut impl FnMut(&Value)) {
+    fn for_each_value(&self, visit: &mut impl FnMut(&V)) {
         match self {
             Self::Literal(literal) => literal.choices.iter().for_each(&mut *visit),
             Self::Dataclass(dataclass) => {
@@ -373,38 +373,95 @@ impl Validator {
     }
 }
 
-/// Releases a validator abandoned before it reached the heap; one stored in a
-/// `TypeAdapter` is freed through [`Arena::py_dec_ref_ids`].
-impl<C: ContainsHeap> DropWithContext<C> for Validator {
-    fn drop_with(self, ctx: &mut C) {
-        match self {
-            Self::Literal(literal) => literal.choices.drop_with(ctx),
-            Self::Dataclass(dataclass) => {
-                dataclass.class.drop_with(ctx);
-                dataclass.fields.drop_with(ctx);
-            }
-            Self::NamedTuple(named_tuple) => named_tuple.class.drop_with(ctx),
-            _ => {}
+impl<V, K> Validator<V, K> {
+    /// Whether a validator could accept an input of `kind`, for skipping union
+    /// members whose token kind rules them out before they run.
+    #[must_use]
+    pub fn might_match(&self, kind: InputKind) -> bool {
+        match (self, kind) {
+            (_, InputKind::Other) => true,
+            (Self::None, kind) => kind == InputKind::Null,
+            (Self::Nullable(_) | Self::Union(_) | Self::Any | Self::Literal(_), _) => true,
+            (Self::List(_) | Self::Set(_) | Self::FrozenSet(_) | Self::Tuple { .. }, kind) => kind == InputKind::Array,
+            (Self::Dict { .. } | Self::Dataclass(_), kind) => kind == InputKind::Object,
+            (Self::NamedTuple(_), kind) => matches!(kind, InputKind::Array | InputKind::Object),
+            (_, InputKind::Null | InputKind::Array | InputKind::Object) => false,
+            _ => true,
         }
     }
 }
 
-impl<C: ContainsHeap> DropWithContext<C> for FieldDefault {
-    fn drop_with(self, ctx: &mut C) {
-        if let Self::Value(value) | Self::Factory(value) = self {
-            value.drop_with(ctx);
+/// A built `TypeAdapter`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct TypeAdapter<V, K> {
+    arena: Rc<Arena<V, K>>,
+    root: ValidatorId,
+    /// The root validator's name: the `ValidationError` title.
+    title: Rc<String>,
+    /// The hint the adapter was built from, an OWNED reference; `repr()`
+    /// displays it on demand, as pydantic's `__repr__` does.
+    hint: V,
+}
+
+impl<V, K> TypeAdapter<V, K> {
+    /// Take ownership of a type hint and its compiled validators.
+    pub fn new(arena: Arena<V, K>, root: ValidatorId, title: Rc<String>, hint: V) -> Self {
+        Self {
+            arena: Rc::new(arena),
+            root,
+            title,
+            hint,
         }
     }
-}
 
-impl<C: ContainsHeap> DropWithContext<C> for FieldValidator {
-    fn drop_with(self, ctx: &mut C) {
-        self.default.drop_with(ctx);
+    /// The original type hint, used for the adapter's repr.
+    pub fn hint(&self) -> &V {
+        &self.hint
     }
-}
 
-impl<C: ContainsHeap> DropWithContext<C> for Arena {
-    fn drop_with(self, ctx: &mut C) {
-        self.validators.drop_with(ctx);
+    /// A validation can call Python while holding this handle. The caller
+    /// keeps the adapter alive until the handle is released.
+    pub fn handle(&self) -> (Rc<Arena<V, K>>, ValidatorId, Rc<String>) {
+        (Rc::clone(&self.arena), self.root, Rc::clone(&self.title))
+    }
+
+    /// Enumerate references held by both the hint and the graph.
+    pub fn visit(&self, mut visit: impl FnMut(&V)) {
+        visit(&self.hint);
+        for validator in &self.arena.validators {
+            validator.for_each_value(&mut visit);
+        }
+    }
+
+    /// Give the collector mutable access once all in-flight validations have returned.
+    ///
+    /// # Panics
+    /// All handles returned by [`Self::handle`] must have been dropped.
+    pub fn visit_mut(&mut self, mut visit: impl FnMut(&mut V)) {
+        visit(&mut self.hint);
+        let arena = Rc::get_mut(&mut self.arena).expect("a freed adapter's arena is unshared");
+        for validator in &mut arena.validators {
+            validator.for_each_value_mut(&mut visit);
+        }
+    }
+
+    /// Consume the adapter once all in-flight validations have returned.
+    ///
+    /// # Panics
+    /// All handles returned by [`Self::handle`] must have been dropped.
+    pub fn into_parts(self) -> (V, Arena<V, K>) {
+        (
+            self.hint,
+            Rc::into_inner(self.arena).expect("a freed adapter's arena is unshared"),
+        )
+    }
+
+    /// Copy the validator graph and retain each owned object exactly once.
+    pub fn copy_with(&self, tracker: &ResourceTracker, clone: impl Fn(&V) -> V) -> Result<Self, ResourceError>
+    where
+        K: Copy,
+    {
+        let arena = self.arena.copy_with(tracker, &clone)?;
+        Ok(Self::new(arena, self.root, Rc::clone(&self.title), clone(&self.hint)))
     }
 }

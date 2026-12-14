@@ -1,5 +1,7 @@
 #![doc = include_str!("../README.md")]
 // these files first because they include macros for the rest of the crate to use
+#[macro_use]
+mod extensions;
 mod boundary_uuid;
 mod heap;
 mod heap_traits;
@@ -36,6 +38,7 @@ mod repl;
 mod resource_checks;
 mod run;
 mod run_progress;
+pub mod runtime;
 mod sorting;
 mod source_map;
 mod source_nesting;
@@ -59,10 +62,10 @@ mod heap_reader_arena_compile_fail_cases;
 
 #[cfg(feature = "ref-count-return")]
 pub use crate::run::RefCountOutput;
-/// The import names of every module the sandbox provides itself; see `SANDBOX_MODULE_NAMES` in `monty_types`.
+/// Names of the native modules enabled in this process, including linked extensions.
 #[must_use]
 pub fn builtin_module_names() -> Vec<&'static str> {
-    modules::StandardLib::names().collect()
+    runtime::active().names()
 }
 
 pub use crate::{

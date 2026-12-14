@@ -7,7 +7,7 @@
 //! handles are those of validations in flight, whose method call holds a
 //! reference to the adapter, so the arena is unshared whenever it is freed.
 
-use std::{cell::RefCell, fmt::Write, mem, rc::Rc};
+use std::{cell::RefCell, fmt::Write, rc::Rc};
 
 use jiter::Jiter;
 use monty_types::ValidationInputType;
@@ -20,9 +20,9 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead},
-    intern::StaticStrings,
+    intern::{StaticStrings, StringId},
     modules::pydantic::{
-        arena::{Arena, ValidatorId},
+        arena::{Arena, ArenaExt, ValidatorId},
         build,
         catalogue::ErrorType,
         errors::{ValError, ValResult, bool_arg, into_run_error, json_indent, json_invalid_error},
@@ -40,17 +40,10 @@ use crate::{
     value::Value,
 };
 
-/// A built `TypeAdapter`.
+/// Interpreter hooks for the extension's adapter. Preserve the existing dump layout.
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct TypeAdapter {
-    arena: Rc<Arena>,
-    root: ValidatorId,
-    /// The root validator's name: the `ValidationError` title.
-    title: Rc<String>,
-    /// The hint the adapter was built from, an OWNED reference; `repr()`
-    /// displays it on demand, as pydantic's `__repr__` does.
-    hint: Value,
-}
+#[serde(transparent)]
+pub(crate) struct TypeAdapter(monty_pydantic::TypeAdapter<Value, StringId>);
 
 /// Arguments of `TypeAdapter.__init__(self, type, *, config=None, _parent_depth=2, module=None)`.
 ///
@@ -101,43 +94,32 @@ impl TypeAdapter {
         let title = Rc::new(arena_mut.name(root, vm.heap.tracker())?);
         let (arena, _) = arena.into_parts();
         let (hint, vm) = hint.into_parts();
-        let adapter = Self {
-            arena: Rc::new(arena),
-            root,
-            title,
-            hint,
-        };
+        let adapter = Self(monty_pydantic::TypeAdapter::new(arena, root, title, hint));
         Ok(Value::Ref(vm.heap.allocate(HeapData::TypeAdapter(Box::new(adapter)))))
     }
 
     /// Invokes `on_child` for every heap id the adapter owns (GC trace hook).
     pub(crate) fn for_each_child_id(&self, mut on_child: impl FnMut(HeapId)) {
-        if let Value::Ref(id) = self.hint {
-            on_child(id);
-        }
-        self.arena.for_each_child_id(on_child);
+        self.0.visit(|value| {
+            if let Value::Ref(id) = value {
+                on_child(*id);
+            }
+        });
     }
 }
 
 impl HeapItem for TypeAdapter {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
-        self.hint.py_dec_ref_ids(stack);
-        unshared(&mut self.arena).py_dec_ref_ids(stack);
+        self.0.visit_mut(|value| value.py_dec_ref_ids(stack));
     }
 }
 
 impl<C: ContainsHeap> DropWithContext<C> for TypeAdapter {
-    fn drop_with(mut self, ctx: &mut C) {
-        self.hint.drop_with(ctx);
-        mem::take(unshared(&mut self.arena)).drop_with(ctx);
+    fn drop_with(self, ctx: &mut C) {
+        let (hint, arena) = self.0.into_parts();
+        hint.drop_with(ctx);
+        arena.drop_with(ctx);
     }
-}
-
-/// The arena of an adapter being freed. A validation clones the `Rc` only for
-/// the length of a method call, which holds a reference to the adapter, and a
-/// copy rebuilds the arena, so nothing else can share it by now.
-fn unshared(arena: &mut Rc<Arena>) -> &mut Arena {
-    Rc::get_mut(arena).expect("a freed adapter's arena is unshared")
 }
 
 /// The class attributes instances also see: `__module__`, which a Python
@@ -180,20 +162,14 @@ impl<'h> HeapObjectRead<'h, TypeAdapter> {
     /// call holding `self` keeps the adapter, and so the values its arena
     /// owns, alive while the handle exists.
     fn arena_handle(&self, vm: &VM<'h>) -> (Rc<Arena>, ValidatorId, Rc<String>) {
-        let this = self.get(vm.heap);
-        (Rc::clone(&this.arena), this.root, Rc::clone(&this.title))
+        self.get(vm.heap).0.handle()
     }
 
     /// A new adapter over a copy of this one's validators, for `copy.copy`
     /// and `copy.deepcopy`.
     pub(crate) fn allocate_like(&self, vm: &mut VM<'h>) -> RunResult<Value> {
         let this = self.get(vm.heap);
-        let adapter = TypeAdapter {
-            arena: Rc::new(this.arena.clone_with_heap(vm)?),
-            root: this.root,
-            title: Rc::clone(&this.title),
-            hint: this.hint.clone_with_heap(vm.heap),
-        };
+        let adapter = TypeAdapter(this.0.copy_with(vm.heap.tracker(), |v| v.clone_with_heap(vm.heap))?);
         Ok(Value::Ref(vm.heap.allocate(HeapData::TypeAdapter(Box::new(adapter)))))
     }
 
@@ -657,7 +633,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TypeAdapter> {
 
     /// `TypeAdapter(list[int])`, as pydantic's `__repr__` shows the type.
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
-        let hint = self.get(vm.heap).hint.clone_with_heap(vm.heap);
+        let hint = self.get(vm.heap).0.hint().clone_with_heap(vm.heap);
         defer_drop!(hint, vm);
         f.write_str("TypeAdapter(")?;
         build::display_as_type(hint, f, vm, heap_ids)?;

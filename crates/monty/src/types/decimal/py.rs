@@ -142,6 +142,7 @@ fn binary_operator(
 }
 
 /// Borrow a native decimal without numeric coercion during validation.
+#[cfg(feature = "pydantic")]
 pub(crate) fn as_decimal<'a>(value: &Value, vm: &'a VM<'_>) -> Option<&'a Decimal> {
     match vm.heap.get(value.ref_id()?) {
         HeapData::Decimal(decimal) => Some(decimal),

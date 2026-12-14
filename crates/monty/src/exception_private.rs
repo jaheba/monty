@@ -1,13 +1,16 @@
+#[cfg(feature = "pydantic")]
+use std::sync::Arc;
 use std::{
     borrow::Cow,
     fmt::{self, Display, Write},
     mem,
     ops::{Deref, DerefMut},
-    sync::Arc,
 };
 
 use monty_types::{ExcData, JsonErrorData, MontyException, StackFrame, UnicodeErrorData, UnicodeErrorObject};
 
+#[cfg(feature = "pydantic")]
+use crate::modules::pydantic;
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
@@ -15,7 +18,6 @@ use crate::{
     fstring::{FormatError, ascii_escape},
     heap::{DropWithContext, Heap, HeapId, HeapRead},
     intern::{Interns, StaticStrings, StringId},
-    modules::pydantic,
     parse::CodeRange,
     py_value::PyValue,
     source_map::{SourceMap, StackFrameExt},
@@ -3017,6 +3019,7 @@ pub(crate) trait ExcTypeExt: Sized {
     /// `TypeError: 'X' object is not an instance of 'Y'`, PyO3's wording for a
     /// failed downcast in pydantic-core; `None` reads `'None' is not an instance of 'Y'`.
     #[must_use]
+    #[cfg(feature = "pydantic")]
     fn type_error_not_instance(type_: &str, expected: &str) -> RunError {
         SimpleException::new_msg(ExcType::TypeError, not_instance_msg(type_, expected)).into()
     }
@@ -3100,12 +3103,14 @@ pub(crate) trait ExcTypeExt: Sized {
 
     /// `OverflowError: can't convert negative int to unsigned`, for a negative unsigned argument.
     #[must_use]
+    #[cfg(feature = "pydantic")]
     fn overflow_error_negative_unsigned() -> RunError {
         SimpleException::new_msg(ExcType::OverflowError, "can't convert negative int to unsigned").into()
     }
 
     /// [`Self::type_error_not_instance`] for a named argument: `argument 'a': 'X' object is not ...`.
     #[must_use]
+    #[cfg(feature = "pydantic")]
     fn type_error_arg_not_instance(arg: &str, type_: &str, expected: &str) -> RunError {
         SimpleException::new_msg(
             ExcType::TypeError,
@@ -3116,6 +3121,7 @@ pub(crate) trait ExcTypeExt: Sized {
 }
 
 /// The body of PyO3's downcast error, which names `None` without "object".
+#[cfg(feature = "pydantic")]
 fn not_instance_msg(type_: &str, expected: &str) -> String {
     if type_ == "NoneType" {
         format!("'None' is not an instance of '{expected}'")
@@ -3139,6 +3145,7 @@ impl ExcTypeExt for ExcType {
         if self == Self::StopIteration {
             return stop_iteration_call(vm, args);
         }
+        #[cfg(feature = "pydantic")]
         if matches!(self, Self::PydanticUserError | Self::PydanticSchemaGenerationError) {
             let exc = pydantic::errors::new_user_error(self, args, vm)?;
             return Ok(ExceptionValue::allocate(exc, vm.heap));
@@ -3469,6 +3476,9 @@ impl<'h> HeapRead<'h, ExceptionValue> {
             },
             Some(StaticStrings::Value) if exc.exc_type == ExcType::StopIteration => exc.stop_iteration_value(vm),
             _ => {
+                #[cfg(not(feature = "pydantic"))]
+                return None;
+                #[cfg(feature = "pydantic")]
                 return match &exc.data {
                     ExcData::Validation(data) => pydantic::errors::getattr(data, attr, vm),
                     ExcData::PydanticUser(data) => pydantic::errors::user_error_getattr(data, attr, vm),
@@ -3484,11 +3494,13 @@ impl<'h> HeapRead<'h, ExceptionValue> {
     /// (`errors()`, `error_count()`, `json()`); every other name is an
     /// `AttributeError`.
     pub fn py_call_attr(&self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
+        #[cfg(feature = "pydantic")]
         if let ExcData::Validation(data) = &self.get(vm.heap).data {
             // The methods allocate while reading the payload, so they share their own handle.
             let data = Arc::clone(data);
-            pydantic::errors::call_method(&data, attr, args, vm)
-        } else {
+            return pydantic::errors::call_method(&data, attr, args, vm);
+        }
+        {
             let type_name: &'static str = self.get(vm.heap).exc_type.into();
             Err(ExcType::attribute_error_method(type_name, attr, args, vm))
         }

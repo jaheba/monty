@@ -31,6 +31,7 @@ use crate::{
     intern::StaticStrings,
     modules::typing,
     py_attrs::PyAttrs,
+    runtime,
     string_builder::StringBuilder,
     types::{
         Dict, LazyHeapSet, PyTrait, Type, TypeRef, Union,
@@ -481,10 +482,8 @@ fn module_globals(module: &Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
     } else if let Some(namespace) = file_namespace {
         vm.heap.inc_ref(namespace);
         Ok(Some(Value::Ref(namespace)))
-    } else if let Some(id) = StaticStrings::from_str(name)
-        .ok()
-        .and_then(|name| vm.import_native(name))
-    {
+    } else if let Ok(Some(native)) = runtime::resolve(name, StaticStrings::from_str(name).ok()) {
+        let id = vm.import_native(native);
         bundled_module_dict(id, vm).map(Some)
     } else {
         Ok(None)

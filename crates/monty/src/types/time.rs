@@ -225,6 +225,7 @@ fn allocate_with_tz(vm: &mut VM<'_>, mut time: Time, tz_ref: Option<HeapId>) -> 
 
 /// Allocates a `time` parsed from text or a timestamp, with a fixed-offset
 /// zone when `offset_seconds` is given. The components must be in range.
+#[cfg(feature = "pydantic")]
 pub(crate) fn allocate_parsed(
     hour: i32,
     minute: i32,

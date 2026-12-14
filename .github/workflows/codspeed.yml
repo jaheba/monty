@@ -44,7 +44,7 @@ jobs:
           save-if: ${{ env.SAVE_CI_CACHE }}
 
       - name: Build native release worker
-        run: cargo build --release --locked --no-default-features -p monty-runtime
+        run: cargo build --release --locked --no-default-features --features pydantic -p monty-runtime
 
       - uses: actions/upload-artifact@v7.0.2
         with:

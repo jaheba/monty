@@ -24,7 +24,7 @@ worker-alloc = ["dep:monty-alloc"]
 codspeed = ["dep:codspeed-criterion-compat"]
 
 [dependencies]
-monty = { workspace = true, features = ["test-hooks"] }
+monty = { workspace = true, default-features = true, features = ["test-hooks"] }
 monty-types = { workspace = true }
 monty-fs = { workspace = true }
 monty-fixture = { path = "../monty-fixture" }

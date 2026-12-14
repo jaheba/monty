@@ -1,3 +1,5 @@
+#![cfg(feature = "pydantic")]
+
 use std::thread;
 
 use insta::assert_snapshot;
@@ -101,4 +103,36 @@ fn run(code: &str) -> Result<MontyObject, MontyException> {
     MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default())
         .unwrap()
         .run(vec![], ResourceTracker::default(), PrintWriter::Disabled)
+}
+
+/// The adapter owns the dataclass through both its hint and its validator.
+/// A missing edge leaves the cycle alive and an extra edge can free a live class.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn adapter_class_cycle_is_collected() {
+    let code = r"
+import gc
+from dataclasses import dataclass
+from pydantic import TypeAdapter
+
+@dataclass
+class Row:
+    n: int
+
+Row.adapter = TypeAdapter(Row)
+gc.collect()
+assert Row.adapter.validate_python({'n': '42'}).n == 42
+gc.collect()
+del Row
+gc.collect()
+";
+    let tracker = ResourceTracker::new(ResourceLimits::default().gc_interval(100_000));
+    let freed = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default())
+        .unwrap()
+        .run(vec![], tracker, PrintWriter::Disabled)
+        .unwrap();
+    assert!(
+        freed.as_ref().as_int().unwrap() >= 2,
+        "expected the adapter and class to be collected"
+    );
 }

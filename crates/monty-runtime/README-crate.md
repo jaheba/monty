@@ -29,6 +29,8 @@ hello world
 
 ## Features
 
+- `pydantic` (default) includes the native Pydantic module and validators.
+  Use `--no-default-features --features pydantic` for a subprocess-only worker with Pydantic.
 - `standalone` (default) — the `monty <file>` / `-c` / REPL path and its
   terminal stack (`rustyline`, `anstream`, `anstyle`). Without it the binary
   serves `monty subprocess` alone, which is all a pool ever spawns; the flags
@@ -67,6 +69,65 @@ The binary runs under the
 provides the session's soft-limit usage and enforces a higher hard ceiling.
 Crossing the soft limit raises `MemoryError` at an interpreter checkpoint;
 crossing the hard limit exits with a dedicated status the client can classify.
+
+## Building a custom worker
+
+The [composed example](examples/composed.rs) builds a CLI and worker with a fixed seed,
+a Rust implementation of `time.time()` and no `eval` or `exec` builtins. From the workspace root, run
+
+```sh
+cargo run -p monty-runtime --example composed -- -c 'import random, time; print(random.random(), time.time())'
+```
+
+A worker binary installs `monty_runtime::LimitedAllocator` as its global allocator,
+calls `RUNTIME.install("my-worker-v1")` once at startup and enters `monty_runtime::main()`.
+The same binary accepts `subprocess`. Pass its path to Rust's `PoolConfig::subprocess(path)`
+or Python's `Monty(binary_path=path)`. Every checkout in that worker uses the same
+definition. Each session has its own modules, class instances and random state.
+
+```rust
+use monty::runtime::{PYDANTIC, RuntimeDef};
+use monty_types::BuiltinsFunctions;
+
+const RUNTIME: RuntimeDef = RuntimeDef::minimal()
+    .with_standard_module("math")
+    .with_module(PYDANTIC)
+    .without_builtin(BuiltinsFunctions::Eval)
+    .without_builtin(BuiltinsFunctions::Exec);
+```
+
+`standard()` includes all modules compiled into this worker. `minimal()` keeps the
+language builtins and omits bundled imports. Include dependencies explicitly.
+The `os` module controls both path aliases. Removing a module prevents fallback
+to a host module of the same name. Unrelated host modules and callbacks are
+still available. These options control imports and builtin functions only.
+They leave internal annotation evaluation, host capabilities and type checker
+stubs unchanged.
+
+An extension crate depends on `monty-types` and exports a constant
+`monty_types::extension::ModuleDef`. Use `with_module` for a new top-level name
+or `replace_module` for an existing one. A replacement supplies the whole module.
+Duplicate exports and module collisions fail constant evaluation. Functions
+receive `&CallArgs` and return `Result<MontyObject, MontyException>`.
+[monty-pydantic](../monty-pydantic/README.md) shows how a class declaration generates
+the heap and native type tables. Its VM source compiles inside Monty and uses private APIs.
+Build the CLI without it using `cargo build -p monty-runtime --no-default-features --features standalone`.
+The two builds use separate snapshot formats.
+
+`with_fixed_seed(42)` overrides the session's random start. Unseeded instances
+draw from a separate deterministic stream. Explicit seeds, reseeding and
+`setstate` raise `PermissionError`. Other sources of time and entropy have
+their own policies.
+
+Only link trusted Rust. It runs with worker privileges and must bound work and
+allocation for hostile inputs. Monty checks memory and time before and after a
+callback. The worker allocator covers ordinary Rust heap allocations. Other
+allocators and thread stacks fall outside it. A blocking callback can require
+the pool's process timeout. Avoid mutable global state across checkouts.
+
+Custom snapshots require the same build tag. Change it whenever changing the
+runtime definition, export order or extension semantics. A tag identifies a
+compatible build. Only load unmodified snapshots from a trusted producer.
 
 ## PyPI packaging (`pydantic-monty-runtime`)
 

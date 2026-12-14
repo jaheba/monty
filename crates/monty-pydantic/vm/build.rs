@@ -27,8 +27,8 @@ use crate::{
         pydantic::{
             MAX_NATIVE_DEPTH,
             arena::{
-                Arena, DataclassValidator, FieldDefault, FieldValidator, LiteralValidator, NamedTupleValidator,
-                Validator, ValidatorId,
+                Arena, ArenaExt, DataclassValidator, FieldDefault, FieldValidator, LiteralValidator,
+                NamedTupleValidator, Validator, ValidatorId,
             },
             errors::{SCHEMA_GENERATION_CODE, dict_pairs, user_error},
             snapshot::{repr_string, try_repr_string, type_name},
@@ -278,7 +278,7 @@ impl Builder<'_> {
         if let Some(id) = self.classes.get(&class_id) {
             return Ok(*id);
         }
-        let id = self.arena.reserve(vm)?;
+        let id = self.arena.push(Validator::Any, vm)?;
         self.classes.insert(class_id, id);
         let hints = type_hints(fields_owner(class_id, vm), vm)?;
         defer_drop!(hints, vm);

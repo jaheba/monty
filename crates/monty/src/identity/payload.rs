@@ -28,6 +28,7 @@ pub(super) fn builtin(value: Builtins) -> u128 {
 pub(super) fn module_function(value: ModuleFunctions) -> u128 {
     let module = ModuleFunctionsDiscriminants::from(value) as u32;
     let function = match value {
+        ModuleFunctions::Extension(id) => id,
         ModuleFunctions::Asyncio(function) => function as u32,
         ModuleFunctions::Collections(function) => function as u32,
         ModuleFunctions::Json(function) => function as u32,

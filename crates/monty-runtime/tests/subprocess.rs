@@ -1569,6 +1569,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ("import json\njson.dumps(['x' * 1000] * 2000)", 1_106_404),
         // A validated JSON array is far larger than its text: the output list
         // preflights each doubling like `List.append`.
+        #[cfg(feature = "pydantic")]
         (
             "from pydantic import TypeAdapter\nTypeAdapter(list[int]).validate_json('[' + '1,' * 150_000 + '1]')",
             1_172_300,
@@ -1897,29 +1898,35 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             24 * 1024 * 1024,
         ),
         // Each line error materializes the shared Literal expectation in its message and context.
+        #[cfg(feature = "pydantic")]
         (
             "from pydantic import TypeAdapter\nfrom typing import Literal\nexpected = 'x' * (512 * 1024)\nTypeAdapter(list[Literal[expected]]).validate_python([None] * 128)",
             24 * 1024 * 1024,
         ),
         // A union member label also needs a separate copy in every stored error location.
+        #[cfg(feature = "pydantic")]
         (
             "from pydantic import TypeAdapter\nfrom typing import Literal\nexpected = 'x' * (512 * 1024)\nTypeAdapter(list[list[Literal[expected]] | int]).validate_python([None] * 128)",
             24 * 1024 * 1024,
         ),
         // The input and pending steps fit; materializing the integer-only location does not.
+        #[cfg(feature = "pydantic")]
         (
             "from pydantic import ValidationError\nloc = [0] * 1_000_000\ntry:\n    ValidationError.from_exception_data('T', [{'type': 'missing', 'loc': loc}])\nexcept ValidationError:\n    pass",
             55 * 1024 * 1024,
         ),
         // Location parsing copies text before the final error is built.
+        #[cfg(feature = "pydantic")]
         (
             "from pydantic import ValidationError\nkey = 'x' * (11 * 1024 * 1024)\nValidationError.from_exception_data('T', [{'type': 'missing', 'loc': [key]}])",
             17 * 1024 * 1024,
         ),
+        #[cfg(feature = "pydantic")]
         (
             "from pydantic import ValidationError\nkey = 'x' * (16 * 1024)\nValidationError.from_exception_data('T', [{'type': 'missing', 'loc': [key] * 2048}])",
             17 * 1024 * 1024,
         ),
+        #[cfg(feature = "pydantic")]
         (
             r"from pydantic import ValidationError
 key = 'x' * (16 * 1024)

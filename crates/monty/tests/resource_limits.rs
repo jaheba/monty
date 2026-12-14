@@ -450,6 +450,7 @@ fn short_print_conversions_share_a_dispatch_checkpoint() {
 
 /// Smart unions and shared children multiply work without approaching the
 /// native depth cap. The validator must poll the clock without Python frames.
+#[cfg(feature = "pydantic")]
 #[test]
 fn time_limit_covers_pydantic_union_validation() {
     let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
@@ -488,6 +489,7 @@ adapter = TypeAdapter(Node)
 /// The serializers write a shared container once per reference, so a few dozen
 /// lists doubling each other mean billions of writes with no Python frame in
 /// between: the serializer polls the clock itself.
+#[cfg(feature = "pydantic")]
 #[test]
 fn time_limit_covers_pydantic_serialization() {
     for dump in ["dump_python(x)", "dump_python(x, mode='json')", "dump_json(x)"] {
@@ -510,6 +512,7 @@ fn time_limit_covers_pydantic_serialization() {
 
 /// A generic alias that names another twice is walked once per reference, so
 /// doubling `tuple[h, h]` builds exponentially many validators: the builder polls the clock.
+#[cfg(feature = "pydantic")]
 #[test]
 fn time_limit_covers_pydantic_schema_building() {
     let code = "from pydantic import TypeAdapter\nh = int\nfor _ in range(40):\n    h = tuple[h, h]\nTypeAdapter(h)\n";
@@ -530,6 +533,7 @@ fn time_limit_covers_pydantic_schema_building() {
 /// `from_exception_data` takes any number of line errors: copying, snapshotting
 /// and rendering them poll the clock, so the call itself raises rather than the
 /// next instruction after it.
+#[cfg(feature = "pydantic")]
 #[test]
 fn time_limit_covers_pydantic_from_exception_data() {
     let code = "from pydantic import ValidationError\nlines = [{'type': 'missing', 'loc': (), 'input': None}] * 150_000\nValidationError.from_exception_data('T', lines)\nprint('reached')\n";
@@ -548,6 +552,7 @@ fn time_limit_covers_pydantic_from_exception_data() {
 }
 
 /// A wide `indent` is written in chunks with the clock polled between them.
+#[cfg(feature = "pydantic")]
 #[test]
 fn time_limit_covers_pydantic_dump_json_indent() {
     let code = "from pydantic import TypeAdapter\nTypeAdapter(list[int]).dump_json([1], indent=200_000_000)\nprint('reached')\n";
@@ -568,6 +573,7 @@ fn time_limit_covers_pydantic_dump_json_indent() {
 /// Each keyword argument to a namedtuple scans its field names, so many
 /// unknown keys against many fields is quadratic work inside one call: the
 /// argument walk polls the clock.
+#[cfg(feature = "pydantic")]
 #[test]
 fn time_limit_covers_pydantic_namedtuple_arguments() {
     let code = r"
@@ -592,6 +598,7 @@ TypeAdapter(P).validate_python(dict.fromkeys(['z%d' % i for i in range(300_000)]
 
 /// A streamed JSON array longer than a fixed tuple is walked to the end for
 /// the error's `actual_length`, so that walk polls the clock.
+#[cfg(feature = "pydantic")]
 #[test]
 fn time_limit_covers_pydantic_tuple_length_count() {
     let code = r"
@@ -614,6 +621,7 @@ TypeAdapter(tuple[()]).validate_json('[' + '0,' * 20_000_000 + '0]')
 
 /// A tuple dict key shared within itself is rendered once per reference in
 /// JSON mode, so key rendering polls the clock like values do.
+#[cfg(feature = "pydantic")]
 #[test]
 fn time_limit_covers_pydantic_tuple_keys() {
     for dump in ["dump_python(x, mode='json')", "dump_json(x)"] {
@@ -638,6 +646,7 @@ fn time_limit_covers_pydantic_tuple_keys() {
 /// A `ValidationError` snapshots its inputs under one budget per exception, so
 /// a shared sub-list, decimal or namedtuple repeated across the input and across
 /// line errors is cut off with `'...'` instead of being copied once per reference.
+#[cfg(feature = "pydantic")]
 #[test]
 fn pydantic_error_snapshots_share_one_budget() {
     let code = r"

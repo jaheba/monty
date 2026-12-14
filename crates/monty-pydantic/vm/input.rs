@@ -7,127 +7,21 @@
 //! written once. Results carry an [`Exactness`], which smart unions use to
 //! rank their candidates.
 
+use monty_pydantic::input;
+pub(crate) use monty_pydantic::input::{ArgumentsShape, Exactness, InputKind, Match, SeqKind};
 use monty_types::ValidationInputType;
 
 use crate::{
     bytecode::VM,
     heap::{ContainsHeap, DropWithContext, HeapId},
     modules::pydantic::{
-        arena::ValidatorId,
         catalogue::ErrorType,
         errors::{ValError, ValResult},
     },
     value::Value,
 };
 
-/// How closely an input matched its validator, from pydantic-core: exact
-/// (`1` for `int`), strict (`True` for `float`, an instance of a subclass) or
-/// lax (`'1'` for `int`). A smart union prefers the most exact success.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Exactness {
-    Lax,
-    Strict,
-    Exact,
-}
-
-/// A coerced value with the exactness of its match.
-pub(crate) struct Match<T> {
-    pub(crate) value: T,
-    pub(crate) exactness: Exactness,
-}
-
-impl<T> Match<T> {
-    pub(crate) fn exact(value: T) -> Self {
-        Self {
-            value,
-            exactness: Exactness::Exact,
-        }
-    }
-
-    pub(crate) fn strict(value: T) -> Self {
-        Self {
-            value,
-            exactness: Exactness::Strict,
-        }
-    }
-
-    pub(crate) fn lax(value: T) -> Self {
-        Self {
-            value,
-            exactness: Exactness::Lax,
-        }
-    }
-
-    /// Records the match's exactness on `state` and yields the value.
-    pub(crate) fn unpack(self, state: &mut State) -> T {
-        state.floor_exactness(self.exactness);
-        self.value
-    }
-}
-
-/// Per-validation settings and the bookkeeping unions and the recursion
-/// guard need.
-pub(crate) struct State {
-    /// `strict=` from the call, overriding the lax defaults.
-    pub(crate) strict: bool,
-    /// The running exactness, tracked only inside a union.
-    pub(crate) exactness: Option<Exactness>,
-    /// How many dataclass fields the input set, a union tie-breaker.
-    pub(crate) fields_set_count: Option<usize>,
-    /// The `(object, validator)` pairs on the current descent, so a value
-    /// that contains itself is reported rather than walked forever.
-    pub(crate) recursion: Vec<(HeapId, ValidatorId)>,
-    /// Validator calls so far, for polling the time limit every few calls.
-    pub(crate) steps: usize,
-}
-
-impl State {
-    pub(crate) fn new(strict: bool) -> Self {
-        Self {
-            strict,
-            exactness: None,
-            fields_set_count: None,
-            recursion: Vec::new(),
-            steps: 0,
-        }
-    }
-
-    /// Lowers the running exactness to `exactness` when inside a union.
-    pub(crate) fn floor_exactness(&mut self, exactness: Exactness) {
-        match self.exactness {
-            None | Some(Exactness::Lax) => {}
-            Some(Exactness::Strict) => {
-                if exactness == Exactness::Lax {
-                    self.exactness = Some(Exactness::Lax);
-                }
-            }
-            Some(Exactness::Exact) => self.exactness = Some(exactness),
-        }
-    }
-
-    pub(crate) fn add_fields_set(&mut self, count: usize) {
-        *self.fields_set_count.get_or_insert(0) += count;
-    }
-}
-
-/// Which container a sequence input is validated into; the lax rules differ
-/// only in which input type counts as exact.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SeqKind {
-    List,
-    Tuple,
-    Set,
-    FrozenSet,
-}
-
-/// How an input supplies a namedtuple's arguments: pydantic accepts a dict
-/// (a JSON object) as keywords and a sequence (a JSON array) as positionals.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ArgumentsShape {
-    Keywords,
-    Positional,
-    Other,
-}
+pub(crate) type State = input::State<HeapId>;
 
 /// One value under validation, in either input mode. An input may hold a
 /// reference, so one kept past its step is released through `drop_with`.
@@ -244,19 +138,6 @@ impl<C: ContainsHeap> DropWithContext<C> for SharedInput {
     fn drop_with(self, ctx: &mut C) {
         self.0.drop_with(ctx);
     }
-}
-
-/// The shape of an input before coercion, for union pruning.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum InputKind {
-    Null,
-    Bool,
-    Int,
-    Float,
-    Str,
-    Array,
-    Object,
-    Other,
 }
 
 /// The items of a sequence input, in order. A cursor may hold references, so

@@ -10,7 +10,7 @@ cargo-fuzz = true
 [dependencies]
 arbitrary = { version = "1", features = ["derive"] }
 libfuzzer-sys = "0.4"
-monty = { workspace = true }
+monty = { workspace = true, default-features = true }
 monty-types = { workspace = true }
 
 [[bin]]

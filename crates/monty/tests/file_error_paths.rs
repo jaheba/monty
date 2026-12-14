@@ -184,6 +184,11 @@ fn v16_pending_file_iteration() {
             MontyObject::list([MontyObject::string("fallback")]),
         ),
     ] {
+        if !cfg!(feature = "pydantic") {
+            // The stripped build uses a different snapshot envelope.
+            assert!(Dump::load(bytes).is_err());
+            continue;
+        }
         for (reply, expected) in [
             (MontyObject::string("a\nb").into(), nonempty),
             (MontyObject::string("").into(), empty),

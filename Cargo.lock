@@ -2377,6 +2377,7 @@ dependencies = [
  "memchr",
  "minicbor-serde",
  "monty-macros",
+ "monty-pydantic",
  "monty-types",
  "num-bigint",
  "num-integer",
@@ -2595,6 +2596,16 @@ dependencies = [
  "serde_json",
  "strum",
  "tonic",
+]
+
+[[package]]
+name = "monty-pydantic"
+version = "1.7.0"
+dependencies = [
+ "ahash",
+ "monty-types",
+ "num-bigint",
+ "serde",
 ]
 
 [[package]]

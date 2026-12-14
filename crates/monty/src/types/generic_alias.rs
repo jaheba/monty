@@ -173,6 +173,7 @@ impl GenericAlias {
     }
 
     /// An owned ref to the stored args tuple; for `Annotated` it holds `T` and the metadata.
+    #[cfg(feature = "pydantic")]
     pub(crate) fn args(&self, heap: &impl ContainsHeap) -> Value {
         self.args.clone_with_heap(heap)
     }

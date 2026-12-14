@@ -69,6 +69,16 @@ impl Module {
         }
     }
 
+    /// A native module whose import name is supplied by the worker.
+    pub fn linked(name: &str, interns: &Interns) -> Self {
+        Self {
+            name: ModuleName::Interned(interns.intern_runtime(name)),
+            attrs: Dict::new(),
+            id: None,
+            file: None,
+        }
+    }
+
     /// Creates a host module from its wire name, identity and already-converted attrs.
     pub fn host(name: String, id: MontyUuid, attrs: Dict) -> Self {
         Self {

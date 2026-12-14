@@ -9,6 +9,7 @@ use strum::VariantNames;
 
 /// Pins builtin, module-function and marker IDs independently of their encoder.
 #[test]
+#[cfg_attr(not(feature = "pydantic"), ignore = "fixture includes the stock Pydantic classes")]
 fn inline_identities_keep_legacy_numbers() {
     let names = BuiltinsFunctions::VARIANTS
         .iter()

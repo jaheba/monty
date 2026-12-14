@@ -56,7 +56,6 @@ pub mod timedelta;
 pub mod timezone;
 pub mod tuple;
 pub mod r#type;
-pub mod type_adapter;
 pub(crate) mod type_ref;
 mod unicode_type;
 mod unicode_type_data;
@@ -101,6 +100,8 @@ pub(crate) use timedelta::TimeDelta;
 pub(crate) use timezone::TimeZone;
 pub(crate) use tuple::{Tuple, TupleIterator, TupleVec};
 pub(crate) use r#type::Type;
-pub(crate) use type_adapter::TypeAdapter;
 pub(crate) use type_ref::{OwnedTypeRef, TypeRef};
 pub(crate) use union::Union;
+
+#[cfg(feature = "pydantic")]
+pub(crate) use crate::modules::pydantic::type_adapter::TypeAdapter;

@@ -9,7 +9,7 @@ description = "Doctest harness for Monty's Rust documentation examples"
 publish = false
 
 [dev-dependencies]
-monty = { workspace = true }
+monty = { workspace = true, default-features = true }
 monty-pool = { workspace = true }
 monty-types = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

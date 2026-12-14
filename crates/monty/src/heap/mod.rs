@@ -1945,7 +1945,7 @@ impl Drop for Heap {
 /// [`py_dec_ref_ids_for_data`] mirrors the same match arms for the
 /// freeing/decref paths; the two must stay in sync.
 fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
-    match data {
+    extension_classes! { dispatch_extensions HeapData, data, |payload| payload.for_each_child_id(on_child),
         HeapData::List(list) => list.for_each_child_id(on_child),
         // MUST report exactly the same ids as `Deque::py_dec_ref_ids` — reporting
         // fewer leaks, reporting more is a use-after-free.
@@ -2204,7 +2204,6 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
         HeapData::GenericAlias(alias) => alias.for_each_child_id(on_child),
         HeapData::Union(union) => union.for_each_child_id(on_child),
         HeapData::ForwardRef(forward_ref) => forward_ref.for_each_child_id(on_child),
-        HeapData::TypeAdapter(adapter) => adapter.for_each_child_id(on_child),
         HeapData::LruCache(cache) => cache.for_each_child_id(on_child),
         // Attrs and, for a file module, its namespace dict.
         HeapData::Module(m) => m.for_each_child_id(on_child),
@@ -2346,7 +2345,7 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
 }
 
 fn py_dec_ref_ids_for_data(data: &mut HeapData, stack: &mut Vec<HeapId>) {
-    match data {
+    extension_classes! { dispatch_extensions HeapData, data, |payload| payload.py_dec_ref_ids(stack),
         HeapData::Str(s) => s.py_dec_ref_ids(stack),
         HeapData::Bytes(b) => b.py_dec_ref_ids(stack),
         HeapData::List(l) => l.py_dec_ref_ids(stack),
@@ -2407,7 +2406,6 @@ fn py_dec_ref_ids_for_data(data: &mut HeapData, stack: &mut Vec<HeapId>) {
         HeapData::GenericAlias(alias) => alias.py_dec_ref_ids(stack),
         HeapData::Union(union) => union.py_dec_ref_ids(stack),
         HeapData::ForwardRef(forward_ref) => forward_ref.py_dec_ref_ids(stack),
-        HeapData::TypeAdapter(adapter) => adapter.py_dec_ref_ids(stack),
         HeapData::LruCache(cache) => cache.py_dec_ref_ids(stack),
         HeapData::Module(m) => m.py_dec_ref_ids(stack),
         HeapData::Coroutine(coro) => {

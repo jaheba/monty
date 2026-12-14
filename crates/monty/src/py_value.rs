@@ -158,7 +158,7 @@ macro_rules! forward_py_value {
         forward_py_value!($self, |$value| $body, { _ => $fallback, })
     };
     ($self:expr, |$value:ident| $body:expr, {$($custom:tt)*}) => {
-        match $self {
+        extension_classes! { dispatch_extensions Self, $self, |$value| $body,
             Self::Str($value) => $body,
             Self::Bytes($value) => $body,
             Self::List($value) => $body,
@@ -185,7 +185,6 @@ macro_rules! forward_py_value {
             Self::GenericAlias($value) => $body,
             Self::Union($value) => $body,
             Self::ForwardRef($value) => $body,
-            Self::TypeAdapter($value) => $body,
             Self::LruCache($value) => $body,
             Self::Tuple($value) => $body,
             Self::NamedTuple($value) => $body,

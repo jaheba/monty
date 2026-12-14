@@ -33,6 +33,7 @@ use crate::{
     intern::StaticStrings,
     modules::ModuleFunctions,
     os_dispatch::{PostConversionEffect, urandom_reply_error},
+    runtime,
     types::{
         Bytes, List, LongInt, Module, PyTrait, Tuple, Type,
         iter::collect_owned_iterable,
@@ -129,6 +130,12 @@ pub(crate) fn random_dispatch(
     args: ArgValues,
     vm: &mut VM<'_>,
 ) -> RunResult<CallResult> {
+    if matches!(function, RandomFunctions::Seed | RandomFunctions::Setstate)
+        && let Err(error) = check_reseed()
+    {
+        args.drop_with(vm);
+        return Err(error);
+    }
     match function {
         RandomFunctions::Seed => seed(target, args, vm),
         RandomFunctions::Setstate => setstate(target, args, vm).map(CallResult::Value),
@@ -260,6 +267,14 @@ fn call_seeded(target: RandomTarget, function: RandomFunctions, args: ArgValues,
 // ============================================================================
 // Seeding and state
 // ============================================================================
+
+/// Applies to module functions, instance methods and explicitly seeded constructors.
+pub(crate) fn check_reseed() -> RunResult<()> {
+    if runtime::active().seed().is_some() {
+        return Err(SimpleException::new_msg(ExcType::PermissionError, "random seed is fixed by the runtime").into());
+    }
+    Ok(())
+}
 
 /// `seed(a=None, version=2)` — a Python `def` in CPython.
 #[derive(FromArgs)]

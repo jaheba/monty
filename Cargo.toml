@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/monty",
     "crates/monty-types",
+    "crates/monty-pydantic",
     "crates/monty-alloc",
     "crates/monty-fs",
     "crates/monty-runtime",
@@ -68,7 +69,8 @@ strip = false
 # RELEASING.md. They are exact (`=`) because the crates' APIs change between
 # minor releases: a caret range lets a published `monty` resolve a newer,
 # incompatible `monty-types` (#981).
-monty = { path = "crates/monty", version = "=1.7.0" }
+monty = { path = "crates/monty", default-features = false, version = "=1.7.0" }
+monty-pydantic = { path = "crates/monty-pydantic", version = "=1.7.0" }
 monty-types = { path = "crates/monty-types", version = "=1.7.0" }
 monty-alloc = { path = "crates/monty-alloc", version = "=1.7.0" }
 monty-fs = { path = "crates/monty-fs", version = "=1.7.0" }

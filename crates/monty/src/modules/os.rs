@@ -28,9 +28,10 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     intern::{StaticStrings, StringId},
-    modules::ModuleFunctions,
+    modules::{ModuleFunctions, StandardLib},
     object_bridge::MontyObjectExt,
     os_dispatch::{PreConversionEffect, value_to_owned_string},
+    runtime::NativeModule,
     types::{
         Bytes, Module, Property, PyTrait, Type, TypeRef,
         dir_scan::{scandir_call, walk_call},
@@ -101,7 +102,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
         ),
         (
             StaticStrings::Path,
-            Value::Ref(vm.import_native(StaticStrings::Posixpath).expect("posixpath is native")),
+            Value::Ref(vm.import_native(NativeModule::Standard(StaticStrings::Posixpath, StandardLib::OsPath))),
         ),
         // POSIX path constants — the sandbox path model is POSIX on every host.
         (StaticStrings::Sep, Value::InternString(StringId::from_ascii(b'/'))),

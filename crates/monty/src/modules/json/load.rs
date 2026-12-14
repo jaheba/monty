@@ -228,6 +228,7 @@ fn parse_json_bytes(bytes: &[u8], hooks: &NumberHooks<'_>, vm: &mut VM<'_>) -> R
 /// the token already sits at. For callers that stream a document themselves
 /// (pydantic's JSON validation) and need one sub-tree as a value: an error
 /// report, or an `Any`.
+#[cfg(feature = "pydantic")]
 pub(crate) fn materialize_json_value(
     peek: Peek,
     jiter: &mut Jiter<'_>,

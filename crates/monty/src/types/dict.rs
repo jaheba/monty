@@ -617,6 +617,7 @@ impl Dict {
     /// probe [`Dict::set`] makes: for filling an object's attributes from a field
     /// list, whose names are distinct. A key already present would be stored twice
     /// and found once, so the caller must guarantee its absence.
+    #[cfg(feature = "pydantic")]
     pub(crate) fn set_new_interned(&mut self, key: StringId, value: Value, vm: &mut VM<'_>) -> RunResult<()> {
         debug_assert!(
             self.get_by_str(vm.interns.get_str(key), vm.heap, vm.interns).is_none(),

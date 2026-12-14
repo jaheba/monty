@@ -78,6 +78,14 @@ fn round_trip_progress(progress: &ReplProgress) -> ReplProgress {
     }
 }
 
+// Stripped builds isolate their dumps before the versioned header.
+const BUILD_PREFIX: &[u8] = if cfg!(feature = "pydantic") {
+    b""
+} else {
+    b"MONTY-CORE\0\0"
+};
+const HEADER_LEN: usize = BUILD_PREFIX.len() + 8;
+
 /// Only the `Display` string reaches a Python or JavaScript host — the worker
 /// stringifies `DumpError` into a `RuntimeError` message at the boundary — so
 /// every variant's wording is pinned here, including `Unsupported`, which has no
@@ -111,7 +119,7 @@ fn dump_error_messages_are_stable() {
         @"dump format version 7 is unsupported: `Heap` changed in version 9"
     );
     // a header with nothing after it is the shortest payload failure
-    let truncated = dump_repl("")[..8].to_vec();
+    let truncated = dump_repl("")[..HEADER_LEN].to_vec();
     let err = Dump::load(&truncated).unwrap_err();
     assert!(matches!(err, DumpError::Payload(_)));
     assert_snapshot!(err.to_string(), @"malformed dump payload: end of input bytes");
@@ -125,9 +133,10 @@ fn dump_header_rejects_incompatible_data() {
     let repl = MontyRepl::new("repl.py", ResourceTracker::default(), CompileOptions::default());
     let bytes = dump("repl.py", None, &[], SessionRef::Idle(&repl)).unwrap();
     // pins the header layout (magic then little-endian version), not the version itself
-    let mut expected_header = b"MONTY\0".to_vec();
+    let mut expected_header = BUILD_PREFIX.to_vec();
+    expected_header.extend_from_slice(b"MONTY\0");
     expected_header.extend_from_slice(&DUMP_VERSION.to_le_bytes());
-    assert_eq!(&bytes[..8], expected_header.as_slice());
+    assert_eq!(&bytes[..HEADER_LEN], expected_header.as_slice());
 
     // too short to even hold a header
     assert_eq!(Dump::load(&bytes[..3]).unwrap_err(), DumpError::NotADump);
@@ -138,7 +147,7 @@ fn dump_header_rejects_incompatible_data() {
 
     let previous_version = MIN_SUPPORTED_DUMP_VERSION - 1;
     let mut wrong_version = bytes.clone();
-    wrong_version[6..8].copy_from_slice(&previous_version.to_le_bytes());
+    wrong_version[HEADER_LEN - 2..HEADER_LEN].copy_from_slice(&previous_version.to_le_bytes());
     assert_eq!(
         Dump::load(&wrong_version).unwrap_err(),
         DumpError::VersionTooOld {
@@ -149,7 +158,7 @@ fn dump_header_rejects_incompatible_data() {
 
     // the other side of the range: intact bytes this build is simply too old for
     let next_version = DUMP_VERSION + 1;
-    wrong_version[6..8].copy_from_slice(&next_version.to_le_bytes());
+    wrong_version[HEADER_LEN - 2..HEADER_LEN].copy_from_slice(&next_version.to_le_bytes());
     assert_eq!(
         Dump::load(&wrong_version).unwrap_err(),
         DumpError::VersionTooNew {

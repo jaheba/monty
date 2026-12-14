@@ -105,80 +105,80 @@ fn shallow_copy(value: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
     match classify(&vm.heap.read(id), vm) {
         Copyability::Shared | Copyability::ShallowShared => Ok(value.clone_with_heap(vm.heap)),
         Copyability::Refused => Err(cannot_copy(value, vm)),
-        Copyability::Rebuilt => match vm.heap.read(id) {
-            HeapReadOutput::Object(_) => Ok(Value::allocate(Object, vm.heap)),
-            HeapReadOutput::List(list) => {
-                let items = clone_items(list.get(vm.heap).len(), vm, |index, vm| list.clone_item(index, vm))?;
-                Ok(List::allocate(items, vm.heap))
-            }
-            HeapReadOutput::Dict(dict) => {
-                let pairs = dict.clone_all_pairs(vm)?;
-                let copy_id = dict.allocate_empty_like(vm);
-                let filled = insert_pairs(copy_id, pairs, vm);
-                release_on_error(Value::Ref(copy_id), filled, vm)
-            }
-            HeapReadOutput::Set(set) => {
-                let copy = set.copy(vm)?;
-                Ok(Value::allocate(copy, vm.heap))
-            }
-            HeapReadOutput::Deque(deque) => {
-                let items = clone_items(deque.get(vm.heap).len(), vm, |index, vm| {
-                    deque
-                        .get(vm.heap)
-                        .get(index)
-                        .expect("index is in bounds")
-                        .clone_with_heap(vm.heap)
-                })?;
-                Ok(deque.allocate_like(items, vm))
-            }
-            HeapReadOutput::NamedTuple(named) => {
-                let items = clone_items(named.get(vm.heap).field_names().len(), vm, |index, vm| {
-                    named.clone_item(index, vm)
-                })?;
-                Ok(named.allocate_like(items, vm))
-            }
-            HeapReadOutput::Instance(instance) => {
-                if let Some(copy) = instance_call_copy_hook(id, "__copy__", None, vm)? {
-                    Ok(copy)
-                } else {
-                    let pairs = clone_attrs(id, vm)?;
-                    let copy_id = instance.allocate_empty_like(vm);
-                    let filled = insert_attrs(copy_id, pairs, vm);
+        Copyability::Rebuilt => {
+            extension_classes! { dispatch_extensions HeapReadOutput, vm.heap.read(id), |payload| payload.allocate_like(vm),
+                HeapReadOutput::Object(_) => Ok(Value::allocate(Object, vm.heap)),
+                HeapReadOutput::List(list) => {
+                    let items = clone_items(list.get(vm.heap).len(), vm, |index, vm| list.clone_item(index, vm))?;
+                    Ok(List::allocate(items, vm.heap))
+                }
+                HeapReadOutput::Dict(dict) => {
+                    let pairs = dict.clone_all_pairs(vm)?;
+                    let copy_id = dict.allocate_empty_like(vm);
+                    let filled = insert_pairs(copy_id, pairs, vm);
                     release_on_error(Value::Ref(copy_id), filled, vm)
                 }
+                HeapReadOutput::Set(set) => {
+                    let copy = set.copy(vm)?;
+                    Ok(Value::allocate(copy, vm.heap))
+                }
+                HeapReadOutput::Deque(deque) => {
+                    let items = clone_items(deque.get(vm.heap).len(), vm, |index, vm| {
+                        deque
+                            .get(vm.heap)
+                            .get(index)
+                            .expect("index is in bounds")
+                            .clone_with_heap(vm.heap)
+                    })?;
+                    Ok(deque.allocate_like(items, vm))
+                }
+                HeapReadOutput::NamedTuple(named) => {
+                    let items = clone_items(named.get(vm.heap).field_names().len(), vm, |index, vm| {
+                        named.clone_item(index, vm)
+                    })?;
+                    Ok(named.allocate_like(items, vm))
+                }
+                HeapReadOutput::Instance(instance) => {
+                    if let Some(copy) = instance_call_copy_hook(id, "__copy__", None, vm)? {
+                        Ok(copy)
+                    } else {
+                        let pairs = clone_attrs(id, vm)?;
+                        let copy_id = instance.allocate_empty_like(vm);
+                        let filled = insert_attrs(copy_id, pairs, vm);
+                        release_on_error(Value::Ref(copy_id), filled, vm)
+                    }
+                }
+                // A new binding over the same receiver and function, as CPython's
+                // `getattr(obj, name)` reducer produces.
+                HeapReadOutput::BoundMethod(bound) => {
+                    let instance = bound.get(vm.heap).instance.clone_with_heap(vm.heap);
+                    Ok(bound.allocate_like(instance, vm))
+                }
+                // A new partial over the same callable and bound values, as CPython's
+                // reducer produces. Unlike the immutable containers `classify` shares,
+                // this is a distinct object in CPython too, so sharing it would be visible.
+                HeapReadOutput::Partial(partial) => partial.allocate_like(vm),
+                // A second generator at the same point in the same sequence, which is
+                // what CPython's `__getstate__`/`__setstate__` pair produces.
+                HeapReadOutput::Random(random) => Ok(random.allocate_like(vm)),
+                // CPython copies a stream through `__getstate__`, so its text and
+                // position but not its line-ending history; a closed one refuses.
+                HeapReadOutput::StringIo(stream) => {
+                    let copy = stream.get(vm.heap).copy(vm)?;
+                    Ok(Value::Ref(vm.heap.allocate(HeapData::StringIo(Box::new(copy)))))
+                }
+                HeapReadOutput::BytesIo(stream) => {
+                    let copy = stream.get(vm.heap).copy(vm)?;
+                    Ok(Value::Ref(vm.heap.allocate(HeapData::BytesIo(Box::new(copy)))))
+                }
+                // `Context.__copy__`: the same settings and flags in a new object.
+                HeapReadOutput::DecimalContext(context) => {
+                    let settings = *context.get(vm.heap);
+                    Ok(Value::allocate(settings, vm.heap))
+                }
+                _ => unreachable!("`classify` said this type is rebuilt, so `shallow_copy` must rebuild it"),
             }
-            // A new binding over the same receiver and function, as CPython's
-            // `getattr(obj, name)` reducer produces.
-            HeapReadOutput::BoundMethod(bound) => {
-                let instance = bound.get(vm.heap).instance.clone_with_heap(vm.heap);
-                Ok(bound.allocate_like(instance, vm))
-            }
-            // A new partial over the same callable and bound values, as CPython's
-            // reducer produces. Unlike the immutable containers `classify` shares,
-            // this is a distinct object in CPython too, so sharing it would be visible.
-            HeapReadOutput::Partial(partial) => partial.allocate_like(vm),
-            // A second generator at the same point in the same sequence, which is
-            // what CPython's `__getstate__`/`__setstate__` pair produces.
-            HeapReadOutput::Random(random) => Ok(random.allocate_like(vm)),
-            // CPython copies a stream through `__getstate__`, so its text and
-            // position but not its line-ending history; a closed one refuses.
-            HeapReadOutput::StringIo(stream) => {
-                let copy = stream.get(vm.heap).copy(vm)?;
-                Ok(Value::Ref(vm.heap.allocate(HeapData::StringIo(Box::new(copy)))))
-            }
-            HeapReadOutput::BytesIo(stream) => {
-                let copy = stream.get(vm.heap).copy(vm)?;
-                Ok(Value::Ref(vm.heap.allocate(HeapData::BytesIo(Box::new(copy)))))
-            }
-            // `Context.__copy__`: the same settings and flags in a new object.
-            HeapReadOutput::DecimalContext(context) => {
-                let settings = *context.get(vm.heap);
-                Ok(Value::allocate(settings, vm.heap))
-            }
-            // A new adapter over the same validators, as pydantic's copy is.
-            HeapReadOutput::TypeAdapter(adapter) => adapter.allocate_like(vm),
-            _ => unreachable!("`classify` said this type is rebuilt, so `shallow_copy` must rebuild it"),
-        },
+        }
     }
 }
 
@@ -228,36 +228,35 @@ pub(crate) fn deep_copy(source: &Value, memo: &mut Memo, vm: &mut VM<'_>) -> Run
     let copy = match classify(&vm.heap.read(id), vm) {
         Copyability::Shared => Ok(source.clone_with_heap(vm.heap)),
         Copyability::Refused => Err(cannot_copy(source, vm)),
-        Copyability::Rebuilt | Copyability::ShallowShared => match vm.heap.read(id) {
-            HeapReadOutput::Object(_) => Ok(Value::allocate(Object, vm.heap)),
-            HeapReadOutput::List(list) => list.py_deep_copy(source, memo, vm),
-            HeapReadOutput::Dict(dict) => dict.py_deep_copy(source, memo, vm),
-            HeapReadOutput::Deque(deque) => deque.py_deep_copy(source, memo, vm),
-            HeapReadOutput::Set(set) => set.py_deep_copy(source, memo, vm),
-            HeapReadOutput::FrozenSet(frozen) => frozen.py_deep_copy(source, memo, vm),
-            HeapReadOutput::Instance(instance) => instance.py_deep_copy(source, memo, vm),
-            HeapReadOutput::Tuple(tuple) => tuple.py_deep_copy(source, memo, vm),
-            HeapReadOutput::NamedTuple(named) => named.py_deep_copy(source, memo, vm),
-            HeapReadOutput::BoundMethod(bound) => bound.py_deep_copy(source, memo, vm),
-            HeapReadOutput::Super(proxy) => {
-                // Copying the receiver can memoize an inner proxy; CPython replaces it with the outer copy.
-                replace_memo = true;
-                proxy.py_deep_copy(source, memo, vm)
+        Copyability::Rebuilt | Copyability::ShallowShared => {
+            extension_classes! { dispatch_extensions HeapReadOutput, vm.heap.read(id), |payload| payload.allocate_like(vm),
+                HeapReadOutput::Object(_) => Ok(Value::allocate(Object, vm.heap)),
+                HeapReadOutput::List(list) => list.py_deep_copy(source, memo, vm),
+                HeapReadOutput::Dict(dict) => dict.py_deep_copy(source, memo, vm),
+                HeapReadOutput::Deque(deque) => deque.py_deep_copy(source, memo, vm),
+                HeapReadOutput::Set(set) => set.py_deep_copy(source, memo, vm),
+                HeapReadOutput::FrozenSet(frozen) => frozen.py_deep_copy(source, memo, vm),
+                HeapReadOutput::Instance(instance) => instance.py_deep_copy(source, memo, vm),
+                HeapReadOutput::Tuple(tuple) => tuple.py_deep_copy(source, memo, vm),
+                HeapReadOutput::NamedTuple(named) => named.py_deep_copy(source, memo, vm),
+                HeapReadOutput::BoundMethod(bound) => bound.py_deep_copy(source, memo, vm),
+                HeapReadOutput::Super(proxy) => {
+                    // Copying the receiver can memoize an inner proxy; CPython replaces it with the outer copy.
+                    replace_memo = true;
+                    proxy.py_deep_copy(source, memo, vm)
+                }
+                HeapReadOutput::Partial(partial) => partial.py_deep_copy(source, memo, vm),
+                HeapReadOutput::Random(random) => random.py_deep_copy(source, memo, vm),
+                // A stream holds no references, so its deep copy is its shallow one.
+                HeapReadOutput::StringIo(_) | HeapReadOutput::BytesIo(_) => shallow_copy(source, vm),
+                // A context holds no references, so its deep copy is its shallow one.
+                HeapReadOutput::DecimalContext(context) => {
+                    let settings = *context.get(vm.heap);
+                    Ok(Value::allocate(settings, vm.heap))
+                }
+                _ => unreachable!("`classify` said this type is rebuilt, so `deep_copy` must rebuild it"),
             }
-            HeapReadOutput::Partial(partial) => partial.py_deep_copy(source, memo, vm),
-            HeapReadOutput::Random(random) => random.py_deep_copy(source, memo, vm),
-            // A stream holds no references, so its deep copy is its shallow one.
-            HeapReadOutput::StringIo(_) | HeapReadOutput::BytesIo(_) => shallow_copy(source, vm),
-            // A context holds no references, so its deep copy is its shallow one.
-            HeapReadOutput::DecimalContext(context) => {
-                let settings = *context.get(vm.heap);
-                Ok(Value::allocate(settings, vm.heap))
-            }
-            // A new adapter over the same validators: pydantic copies the
-            // adapter's attributes, and Monty's validators hold nothing mutable.
-            HeapReadOutput::TypeAdapter(adapter) => adapter.allocate_like(vm),
-            _ => unreachable!("`classify` said this type is rebuilt, so `deep_copy` must rebuild it"),
-        },
+        }
     }?;
     // CPython only memoizes a copy that is a new object ("if y is not x").
     if same_object(source, &copy) {
@@ -302,7 +301,7 @@ enum Copyability {
 
 /// Decides what the two passes do with a heap value.
 fn classify<'h>(output: &HeapReadOutput<'h>, vm: &VM<'h>) -> Copyability {
-    match output {
+    extension_classes! { dispatch_extensions HeapReadOutput, output, |_payload| Copyability::Rebuilt,
         HeapReadOutput::BoundMethod(method) if matches!(method.get(vm.heap).func, Value::NativeMethod(_)) => {
             Copyability::Shared
         }
@@ -318,7 +317,6 @@ fn classify<'h>(output: &HeapReadOutput<'h>, vm: &VM<'h>) -> Copyability {
         | HeapReadOutput::Random(_)
         | HeapReadOutput::StringIo(_)
         | HeapReadOutput::BytesIo(_)
-        | HeapReadOutput::TypeAdapter(_)
         | HeapReadOutput::DecimalContext(_) => Copyability::Rebuilt,
         HeapReadOutput::Tuple(_) | HeapReadOutput::FrozenSet(_) | HeapReadOutput::Super(_) => Copyability::ShallowShared,
         // CPython's cache wrappers share their state through both copy operations.

@@ -57,7 +57,6 @@ use crate::{
     heap_data::{CellValue, Closure, FunctionDefaults},
     intern::{FunctionId, Interns, StaticStrings, StringId},
     modules::{
-        StandardLib,
         json::{JsonStringCache, apply_json_load},
         random::apply_seed_random,
         re::RePatternCache,
@@ -72,6 +71,7 @@ use crate::{
     parse::CodeRange,
     py_value::PyValue,
     run::{Program, SessionTables, VmEnv},
+    runtime::{self, NativeModule},
     types::{
         Dict, PyTrait, SessionRandom,
         file::{
@@ -2178,29 +2178,22 @@ impl<'h> VM<'h> {
 
     /// Resolves native names before looking for vendored, file or host modules.
     pub(super) fn import_absolute(&mut self, name: &str, static_name: Option<StaticStrings>) -> RunResult<CallResult> {
-        match static_name.and_then(|name| self.import_native(name)) {
-            Some(id) => Ok(CallResult::Value(Value::Ref(id))),
+        match runtime::resolve(name, static_name)? {
+            Some(module) => Ok(CallResult::Value(Value::Ref(self.import_native(module)))),
             None => self.import_top_level(name),
         }
     }
 
-    /// Returns an owned reference if `name` is native. `os.path` and `posixpath` share one entry.
-    pub(crate) fn import_native(&mut self, name: StaticStrings) -> Option<HeapId> {
-        let module = StandardLib::from_static(name)?;
-        let key = if module == StandardLib::OsPath {
-            StaticStrings::Posixpath
-        } else {
-            name
-        }
-        .into();
+    /// Return an owned reference, caching each module once per session.
+    pub(crate) fn import_native(&mut self, module: NativeModule) -> HeapId {
+        let key = module.name();
         if let Some(id) = self.modules.get_id(key) {
             self.heap.inc_ref(id);
-            Some(id)
-        } else {
-            let id = module.create(self);
-            self.modules.insert_native(key, id, self.heap);
-            Some(id)
+            return id;
         }
+        let id = module.create(self);
+        self.modules.insert_native(key, id, self.heap);
+        id
     }
 
     /// Resumes execution after an external call completes.

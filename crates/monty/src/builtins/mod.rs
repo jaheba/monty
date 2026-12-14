@@ -51,7 +51,9 @@ use std::{fmt, fmt::Write, str::FromStr};
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
-    exception_private::{ExcType, RunResult},
+    exception_private::{ExcType, ExcTypeExt, RunResult},
+    heap::DropWithContext,
+    runtime,
     types::Type,
     value::Value,
 };
@@ -142,7 +144,9 @@ impl FromStr for Builtins {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         if let Some(t) = Type::from_builtin_name(s) {
             Ok(Self::Type(t))
-        } else if let Ok(b) = BuiltinsFunctions::from_str(s) {
+        } else if let Ok(b) = BuiltinsFunctions::from_str(s)
+            && runtime::active().allows(b)
+        {
             Ok(Self::Function(b))
         } else {
             Err(())
@@ -159,6 +163,11 @@ pub(crate) trait BuiltinsFunctionsExt: Sized {
 
 impl BuiltinsFunctionsExt for BuiltinsFunctions {
     fn call(self, vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+        // The host may pass a builtin as a value without resolving its name.
+        if !runtime::active().allows(self) {
+            args.drop_with(vm);
+            return Err(ExcType::name_error(self.into()).into());
+        }
         let r = match self {
             Self::Abs => abs::builtin_abs(vm, args),
             Self::All => all::builtin_all(vm, args),

@@ -253,6 +253,6 @@ They are neither missing upstream IDs nor a reason to increase the upstream pass
 [local-tests]: ../../../monty/test_cases/
 [nt-local]: ../../../monty/test_cases/pydantic__dataclass.py
 [nt-tests]: https://github.com/pydantic/pydantic/blob/1642a816171707dd8c58da6fff8061a59348402c/tests/types/test_namedtuple.py
-[python-input]: ../../../monty/src/modules/pydantic/python_input.rs
+[python-input]: ../../../monty-pydantic/vm/python_input.rs
 [subset]: ../../../../docs/limitations/pydantic.md
 [upstream]: https://github.com/pydantic/pydantic/tree/1642a816171707dd8c58da6fff8061a59348402c/tests

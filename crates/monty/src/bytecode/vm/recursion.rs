@@ -80,6 +80,7 @@ impl<'h> VM<'h> {
     }
 
     /// Also charges a fixed native stack budget, independent of the Python call depth.
+    #[cfg(feature = "pydantic")]
     pub(crate) fn recursion_guard_capped(&mut self, limit: usize) -> Result<RecursionGuard<'_, 'h>, ResourceError> {
         if self.capped_recursion_depth >= limit {
             return Err(ResourceError::Recursion {

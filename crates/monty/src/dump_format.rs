@@ -44,10 +44,21 @@ use crate::{
     intern::Interns,
     repl::{MontyRepl, ReplProgress},
     run_progress::RunProgress,
+    runtime,
 };
 
 /// Prefix distinguishing Monty dumps from unframed CBOR data.
 const MAGIC: &[u8; 6] = b"MONTY\0";
+
+/// Stock workers retain the original envelope. An extension ordinal only
+/// identifies a function within the worker build that wrote it.
+fn runtime_prefix() -> Option<Vec<u8>> {
+    let tag = runtime::snapshot_tag();
+    if !cfg!(feature = "pydantic") {
+        return Some(format!("MONTY-CORE\0{tag}\0").into_bytes());
+    }
+    (!tag.is_empty()).then(|| format!("MONTY-EXT\0{tag}\0").into_bytes())
+}
 
 /// Version of the dump schema.
 ///
@@ -108,6 +119,9 @@ pub fn dump(
     }
 
     let mut bytes = Vec::with_capacity(HEADER_LEN + MIN_PAYLOAD_CAPACITY);
+    if let Some(prefix) = runtime_prefix() {
+        bytes.extend_from_slice(&prefix);
+    }
     bytes.extend_from_slice(MAGIC);
     bytes.extend_from_slice(&DUMP_VERSION.to_le_bytes());
     // the payload is written after the header in place: no second buffer to copy it into
@@ -161,6 +175,10 @@ impl Dump {
     /// variants name the bound the dump missed, so a host can tell a stale
     /// snapshot from one written by a build it should be reading with.
     pub fn load(bytes: &[u8]) -> Result<Self, DumpError> {
+        let prefix = runtime_prefix();
+        let bytes = bytes
+            .strip_prefix(prefix.as_deref().unwrap_or_default())
+            .ok_or(DumpError::NotADump)?;
         let Some(header) = bytes.get(..HEADER_LEN) else {
             return Err(DumpError::NotADump);
         };
@@ -396,7 +414,11 @@ mod tests {
             .collect();
         assert_eq!(
             variant_name_fingerprint(&type_names),
-            0x0602_39d4_9194_0b87,
+            if cfg!(feature = "pydantic") {
+                0x0602_39d4_9194_0b87
+            } else {
+                0xbfb1_e237_2dda_3c4b
+            },
             "Type variants changed for dump version {DUMP_VERSION}, actual: {}",
             grouped_hex(variant_name_fingerprint(&type_names))
         );

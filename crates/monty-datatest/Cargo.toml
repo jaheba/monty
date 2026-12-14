@@ -10,7 +10,7 @@ publish = false
 default-run = "monty-datatest"
 
 [dependencies]
-monty = { workspace = true, features = ["test-hooks"] }
+monty = { workspace = true, default-features = true, features = ["test-hooks"] }
 monty-fixture = { path = "../monty-fixture" }
 monty-fs = { workspace = true }
 monty-type-checking = { workspace = true, optional = true }

@@ -8,17 +8,14 @@
 
 use std::rc::Rc;
 
-use monty_types::{LARGE_RESULT_THRESHOLD, MontyObject, ResourceTracker, ValidationInputType};
+use monty_types::{MontyObject, ValidationInputType};
 use num_bigint::BigInt;
-use num_traits::ToPrimitive;
 
-use crate::{
-    bytecode::VM,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    modules::pydantic::snapshot::{snapshot_value, str_string},
-    string_builder::StringBuilder,
-    value::Value,
-};
+/// Read one typed field from a user-provided error context. The caller
+/// decides how to convert live objects and propagate conversion errors.
+pub trait ReadField<T, E> {
+    fn read(&mut self, field: &str, variant: &str) -> Result<T, E>;
+}
 
 /// Declares [`ErrorType`]: each variant with its `type` string and context fields.
 ///
@@ -28,13 +25,14 @@ macro_rules! error_types {
     ($( $variant:ident $name:literal { $($field:ident : $ty:ty),* } ),+ $(,)?) => {
         /// One line error's kind and template parameters.
         #[derive(Debug, Clone, PartialEq)]
-        pub(crate) enum ErrorType {
+        pub enum ErrorType {
             $( $variant { $($field: $ty),* } ),+
         }
 
         impl ErrorType {
             /// The `type` string, e.g. `int_parsing`.
-            pub(crate) fn type_str(&self) -> &'static str {
+            #[must_use]
+            pub fn type_str(&self) -> &'static str {
                 match self {
                     $( Self::$variant { .. } => $name ),+
                 }
@@ -42,24 +40,30 @@ macro_rules! error_types {
 
             /// Builds the type named `name` from the `(key, value)` entries of a
             /// context dict, as `ValidationError.from_exception_data` does.
-            pub(crate) fn from_name(name: &str, ctx: &[(Value, Value)], vm: &mut VM<'_>) -> RunResult<Self> {
+            pub fn from_name<C, E>(name: &str, ctx: &mut C, unknown: impl FnOnce() -> E) -> Result<Self, E>
+            where
+                C: ReadField<String, E> + ReadField<Rc<String>, E> + ReadField<usize, E> + ReadField<u64, E>
+                    + ReadField<i64, E> + ReadField<Option<usize>, E> + ReadField<Number, E> + ReadField<ErrorValue, E>,
+            {
                 match name {
                     $( $name => Ok(Self::$variant {
-                        $($field: <$ty as CtxField>::from_context(ctx, stringify!($field), stringify!($variant), vm)?),*
+                        $($field: ctx.read(stringify!($field), stringify!($variant))?),*
                     }), )+
-                    other => Err(SimpleException::new_msg(ExcType::KeyError, format!("Invalid error type: '{other}'")).into()),
+                    _ => Err(unknown()),
                 }
             }
 
             /// The template parameters as `errors()` reports them under `ctx`.
-            pub(crate) fn context(&self) -> Vec<(&'static str, MontyObject)> {
+            #[must_use]
+            pub fn context(&self) -> Vec<(&'static str, MontyObject)> {
                 match self {
                     $( Self::$variant { $($field),* } => vec![$((stringify!($field), $field.to_context())),*] ),+
                 }
             }
 
             /// Bytes of text copied into the context and message.
-            pub(crate) fn context_text_size(&self) -> usize {
+            #[must_use]
+            pub fn context_text_size(&self) -> usize {
                 match self {
                     $( Self::$variant { $($field),* } => 0usize $(.saturating_add($field.text_size()))*, )+
                 }
@@ -361,11 +365,11 @@ impl ErrorType {
 
     /// The rendered message for `input_type`: the template with each
     /// `{field}` replaced, plus the `{expected_plural}` suffix.
-    pub(crate) fn render_message(
+    pub fn render_message<E>(
         &self,
         input_type: ValidationInputType,
-        tracker: &ResourceTracker,
-    ) -> RunResult<String> {
+        mut replace_field: impl FnMut(String, &str, &str) -> Result<String, E>,
+    ) -> Result<String, E> {
         let template = match input_type {
             ValidationInputType::Python => self.message_template_python(),
             ValidationInputType::Json => self.message_template_json(),
@@ -373,10 +377,10 @@ impl ErrorType {
         let mut message = template.to_owned();
         for (field, text) in self.message_fields() {
             let placeholder = format!("{{{field}}}");
-            message = replace_field(message, &placeholder, &text, tracker)?;
+            message = replace_field(message, &placeholder, &text)?;
         }
         if let Some(count) = self.plural_count() {
-            message = replace_field(message, "{expected_plural}", if count == 1 { "" } else { "s" }, tracker)?;
+            message = replace_field(message, "{expected_plural}", if count == 1 { "" } else { "s" })?;
         }
         Ok(message)
     }
@@ -412,37 +416,17 @@ fn context_display(value: &MontyObject) -> String {
     }
 }
 
-/// Earlier substitutions can introduce further placeholders, so replacements may amplify.
-fn replace_field(message: String, placeholder: &str, text: &str, tracker: &ResourceTracker) -> RunResult<String> {
-    let Some((before, after)) = message.split_once(placeholder) else {
-        return Ok(message);
-    };
-    let mut out = StringBuilder::new(tracker);
-    out.push_str(before)?;
-    for (index, part) in after.split(placeholder).enumerate() {
-        tracker.check_time_every(index)?;
-        out.push_str_parts([text, part])?;
-    }
-    out.finish_raw()
-}
-
 /// A numeric constraint such as `gt`. A wide int is rendered as a float,
 /// but `errors()` preserves the original integer in `ctx`.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Number {
+pub enum Number {
     Int(i64),
     Float(f64),
     WideInt { value: BigInt, float: f64 },
     Text(String),
 }
 
-/// A context field's conversions: from a `from_exception_data` context dict,
-/// and to the `ctx` entry `errors()` reports.
-pub(crate) trait CtxField: Sized {
-    /// Reads and converts the entry named `field`, with pydantic's errors for a
-    /// missing or mistyped one.
-    fn from_context(ctx: &[(Value, Value)], field: &str, variant: &str, vm: &mut VM<'_>) -> RunResult<Self>;
-
+trait CtxField {
     /// The value as `errors()` reports it.
     fn to_context(&self) -> MontyObject;
 
@@ -457,39 +441,19 @@ pub(crate) trait CtxField: Sized {
     }
 }
 
-/// Reads a required context entry, converting it with `convert`; a missing
-/// entry and a failed conversion raise the `TypeError`s pydantic raises.
-fn required_context<T>(
-    ctx: &[(Value, Value)],
-    field: &str,
-    variant: &str,
-    type_name: &str,
-    vm: &VM<'_>,
-    convert: impl FnOnce(&Value, &VM<'_>) -> Option<T>,
-) -> RunResult<T> {
-    convert(find_context(ctx, field, variant, vm)?, vm)
-        .ok_or_else(|| ExcType::type_error(format!("{variant}: '{field}' context value must be a {type_name}")))
+fn unsigned_object(n: u64) -> MontyObject {
+    i64::try_from(n).map_or_else(|_| MontyObject::bigint(BigInt::from(n)), MontyObject::int)
 }
 
-/// The context entry keyed by the string `field`, or pydantic's `TypeError` when it is missing.
-fn find_context<'a>(ctx: &'a [(Value, Value)], field: &str, variant: &str, vm: &VM<'_>) -> RunResult<&'a Value> {
-    ctx.iter()
-        .find(|(key, _)| key.as_str(vm) == Some(field))
-        .map(|(_, value)| value)
-        .ok_or_else(|| ExcType::type_error(format!("{variant}: '{field}' required in context")))
+/// The `error` of `value_error` and `assertion_error`: any object, which the
+/// message shows through `str()` and `errors()` reports as a snapshot.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ErrorValue {
+    pub text: String,
+    pub object: MontyObject,
 }
 
 impl CtxField for String {
-    fn from_context(ctx: &[(Value, Value)], field: &str, variant: &str, vm: &mut VM<'_>) -> RunResult<Self> {
-        let text = find_context(ctx, field, variant, vm)?
-            .as_str(vm)
-            .ok_or_else(|| ExcType::type_error(format!("{variant}: '{field}' context value must be a String")))?;
-        if text.len() >= LARGE_RESULT_THRESHOLD {
-            vm.heap.tracker().check_allocation(text.len())?;
-        }
-        Ok(text.to_owned())
-    }
-
     fn to_context(&self) -> MontyObject {
         MontyObject::string(self.clone())
     }
@@ -504,10 +468,6 @@ impl CtxField for String {
 }
 
 impl CtxField for Rc<String> {
-    fn from_context(ctx: &[(Value, Value)], field: &str, variant: &str, vm: &mut VM<'_>) -> RunResult<Self> {
-        String::from_context(ctx, field, variant, vm).map(Self::new)
-    }
-
     fn to_context(&self) -> MontyObject {
         self.as_ref().to_context()
     }
@@ -522,94 +482,30 @@ impl CtxField for Rc<String> {
 }
 
 impl CtxField for usize {
-    fn from_context(ctx: &[(Value, Value)], field: &str, variant: &str, vm: &mut VM<'_>) -> RunResult<Self> {
-        required_context(ctx, field, variant, "usize", vm, unsigned_context)
-    }
-
     fn to_context(&self) -> MontyObject {
         unsigned_object(*self as u64)
     }
 }
 
 impl CtxField for u64 {
-    fn from_context(ctx: &[(Value, Value)], field: &str, variant: &str, vm: &mut VM<'_>) -> RunResult<Self> {
-        required_context(ctx, field, variant, "u64", vm, |value, vm| match value {
-            Value::Int(n) => Self::try_from(*n).ok(),
-            _ => value.as_long_int(vm)?.to_u64(),
-        })
-    }
-
     fn to_context(&self) -> MontyObject {
         unsigned_object(*self)
     }
 }
 
 impl CtxField for i64 {
-    fn from_context(ctx: &[(Value, Value)], field: &str, variant: &str, vm: &mut VM<'_>) -> RunResult<Self> {
-        required_context(ctx, field, variant, "i32", vm, |value, _| match value {
-            Value::Int(n) => Some(*n),
-            _ => None,
-        })
-    }
-
     fn to_context(&self) -> MontyObject {
         MontyObject::int(*self)
     }
 }
 
 impl CtxField for Option<usize> {
-    fn from_context(ctx: &[(Value, Value)], field: &str, variant: &str, vm: &mut VM<'_>) -> RunResult<Self> {
-        required_context(ctx, field, variant, "Option<usize>", vm, |value, vm| match value {
-            Value::None => Some(None),
-            _ => unsigned_context(value, vm).map(Some),
-        })
-    }
-
     fn to_context(&self) -> MontyObject {
         self.map_or_else(MontyObject::none, |n| unsigned_object(n as u64))
     }
 }
 
-fn unsigned_context(value: &Value, vm: &VM<'_>) -> Option<usize> {
-    match value {
-        Value::Int(n) => usize::try_from(*n).ok(),
-        _ => value.as_long_int(vm)?.to_usize(),
-    }
-}
-
-fn unsigned_object(n: u64) -> MontyObject {
-    i64::try_from(n).map_or_else(|_| MontyObject::bigint(BigInt::from(n)), MontyObject::int)
-}
-
 impl CtxField for Number {
-    fn from_context(ctx: &[(Value, Value)], field: &str, variant: &str, vm: &mut VM<'_>) -> RunResult<Self> {
-        let value = find_context(ctx, field, variant, vm)?;
-        let not_number = || ExcType::type_error(format!("{variant}: '{field}' context value must be a Number"));
-        match value {
-            Value::Int(n) => Ok(Self::Int(*n)),
-            Value::Float(f) => Ok(Self::Float(*f)),
-            Value::Bool(b) => Ok(Self::Int(i64::from(*b))),
-            _ if let Some(n) = value.as_long_int(vm) => {
-                let float = n.to_f64().filter(|f| f.is_finite()).ok_or_else(not_number)?;
-                Ok(Self::WideInt {
-                    value: n.clone(),
-                    float,
-                })
-            }
-            _ => match value.py_float(vm) {
-                Ok(Some(f)) => Ok(Self::Float(f)),
-                Ok(None) | Err(RunError::Exc(_)) => {
-                    let text = value.as_str(vm).ok_or_else(not_number)?;
-                    if text.len() >= LARGE_RESULT_THRESHOLD {
-                        vm.heap.tracker().check_allocation(text.len())?;
-                    }
-                    Ok(Self::Text(text.to_owned()))
-                }
-                Err(err) => Err(err),
-            },
-        }
-    }
-
     fn to_context(&self) -> MontyObject {
         match self {
             Self::Int(value) => MontyObject::int(*value),
@@ -635,23 +531,7 @@ impl CtxField for Number {
     }
 }
 
-/// The `error` of `value_error` and `assertion_error`: any object, which the
-/// message shows through `str()` and `errors()` reports as a snapshot.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ErrorValue {
-    text: String,
-    object: MontyObject,
-}
-
 impl CtxField for ErrorValue {
-    fn from_context(ctx: &[(Value, Value)], field: &str, variant: &str, vm: &mut VM<'_>) -> RunResult<Self> {
-        let value = find_context(ctx, field, variant, vm)?;
-        Ok(Self {
-            text: str_string(value, vm)?,
-            object: snapshot_value(value, vm)?,
-        })
-    }
-
     fn to_context(&self) -> MontyObject {
         self.object.clone()
     }

@@ -12,6 +12,7 @@ use crate::{
     frozen::{self, FrozenFunctions},
     heap::{HeapData, HeapId},
     intern::StaticStrings,
+    runtime,
     types::builtin_descriptor::DescriptorMethod,
 };
 
@@ -40,7 +41,8 @@ pub(crate) mod math;
 pub(crate) mod os;
 pub(crate) mod os_path;
 pub(crate) mod pathlib;
-pub(crate) mod pydantic;
+#[cfg(feature = "pydantic")]
+monty_pydantic::bind_module!();
 pub(crate) mod random;
 pub(crate) mod re;
 pub(crate) mod statistics;
@@ -121,8 +123,6 @@ pub(crate) enum StandardLib {
     /// The `_io` module, the native half of `io`: `StringIO`, `BytesIO`, the file classes,
     /// `open` and the io exceptions. `io` itself is CPython's vendored `io.py`.
     UnderIo,
-    /// The `pydantic` module: `TypeAdapter` and `ValidationError`.
-    Pydantic,
     /// The `gc` module exposing a single `collect()` for tests. Only present
     /// under the `test-hooks` feature so production sandboxes never see it.
     ///
@@ -164,7 +164,6 @@ impl StandardLib {
             StaticStrings::Annotationlib => Some(Self::Annotationlib),
             StaticStrings::Statistics => Some(Self::Statistics),
             StaticStrings::UnderIo => Some(Self::UnderIo),
-            StaticStrings::Pydantic => Some(Self::Pydantic),
             #[cfg(feature = "test-hooks")]
             StaticStrings::Gc => Some(Self::Gc),
             _ => None,
@@ -213,7 +212,6 @@ impl StandardLib {
             Self::Annotationlib => annotationlib::create_module(vm),
             Self::Statistics => statistics::create_module(vm),
             Self::UnderIo => _io::create_module(vm),
-            Self::Pydantic => pydantic::create_module(vm),
             #[cfg(feature = "test-hooks")]
             Self::Gc => gc::create_module(vm),
         };
@@ -259,8 +257,7 @@ impl StandardLib {
             | Self::Csv
             | Self::Tomllib
             | Self::Annotationlib
-            | Self::Statistics
-            | Self::Pydantic => Some(&[]),
+            | Self::Statistics => Some(&[]),
         }
     }
 }
@@ -270,7 +267,7 @@ impl StandardLib {
 /// Every dump reaches these through `Value::ModuleFunction`, encoded by variant
 /// name, so renaming a variant needs `#[serde(alias)]` (see `DUMP_VERSION`).
 /// Explicit discriminants are permanent module identity codes; never change or reuse them.
-#[monty_macros::explicit_discriminants(checksum = 0xd95b_d548_e8bd_d94c)]
+#[monty_macros::explicit_discriminants(checksum = 0xafa8_615b_de46_0710)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, strum::EnumDiscriminants)]
 #[repr(u8)]
 pub(crate) enum ModuleFunctions {
@@ -315,11 +312,13 @@ pub(crate) enum ModuleFunctions {
     #[cfg(feature = "test-hooks")]
     Sys(sys::SysFunctions) = 27,
     Descriptor(DescriptorMethod) = 29,
+    Extension(u32) = 30,
 }
 
 impl fmt::Display for ModuleFunctions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Extension(id) => f.write_str(runtime::function(*id).1),
             Self::Asyncio(func) => write!(f, "{func}"),
             Self::Collections(func) => write!(f, "{func}"),
             Self::Json(func) => write!(f, "{func}"),
@@ -361,6 +360,7 @@ impl ModuleFunctions {
     #[must_use]
     pub(crate) fn module_name(self) -> &'static str {
         match self {
+            Self::Extension(id) => runtime::function(id).0,
             Self::Asyncio(_) => "asyncio",
             Self::Collections(_) => "collections",
             Self::Json(_) => "json",
@@ -402,6 +402,7 @@ impl ModuleFunctions {
     /// require host involvement (e.g., `os.getenv()` needs the host to provide environment variables).
     pub fn call(self, vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         match self {
+            Self::Extension(id) => runtime::call(id, args, vm),
             Self::Asyncio(functions) => asyncio::call(vm, functions, args),
             Self::Collections(functions) => collections::call(vm, functions, args).map(CallResult::Value),
             Self::Json(functions) => json::call(vm, functions, args),
