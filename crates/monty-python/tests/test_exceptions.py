@@ -36,6 +36,24 @@ def test_value_error(monty_run: RunMonty):
     assert str(inner) == snapshot('bad value')
 
 
+@pytest.mark.parametrize(
+    ('source', 'parent'),
+    [
+        ("TypeAdapter(int).validate_python('bad')", ValueError),
+        ('TypeAdapter(int).dump_json(1 << (128 * 1024))', ValueError),
+        ("raise PydanticUserError('bad', code='custom')", RuntimeError),
+        ("raise PydanticSchemaGenerationError('bad')", RuntimeError),
+    ],
+)
+def test_extension_exception_parent(monty_run: RunMonty, source: str, parent: type[Exception]):
+    imports = 'from pydantic import TypeAdapter, PydanticUserError, PydanticSchemaGenerationError'
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run(f'{imports}\n{source}')
+    inner = exc_info.value.exception()
+    assert type(inner) is parent
+    assert str(inner) == exc_info.value.display('msg')
+
+
 def test_asyncio_invalid_state_error(monty_run: RunMonty):
     code = """
 import asyncio

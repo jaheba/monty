@@ -46,7 +46,38 @@ The same declaration generates the collector’s tracing and cleanup arms.
 Each payload must report every owned heap reference in `for_each_child_id` and release it in `HeapItem::py_dec_ref_ids`.
 If two fields own references to the same object, both hooks must visit it twice.
 The stripped build omits the adapter payload and both arms.
-Exception identities and data remain shared with the host protocol.
+
+## Interned strings
+
+Declare names used only by the extension in [src/strings.rs](src/strings.rs).
+For example, `ParentDepth => "_parent_depth"` gives the argument binder a Rust tag and the exact Python spelling.
+Reuse core tags for shared names such as `strict` and `context`.
+
+Monty appends the extension tags to `StaticStrings` before generating its perfect hash table.
+Sessions intern each name on demand. Snapshots store the text and recover the tag when loading.
+A build without the extension treats its names as ordinary strings.
+
+## Exceptions
+
+[exceptions.rs](exceptions.rs) defines the four exception classes and two structured payloads.
+Each class declares its Python name, permanent boundary code, base class and native identity.
+Keep these values and the payload variant names stable across releases.
+
+Run `make generate-extension-exceptions` after changing that file.
+Commit the generated copy in `monty-types` with the source.
+This lets standalone hosts build the same Rust types without linking the interpreter or creating a dependency cycle.
+`make lint-rs` checks that the files agree.
+
+The declaration generates the boundary enums and accessors, native hierarchy, identity codes,
+payload clone accounting and host conversions.
+The `exception_hooks!` macro in [src/lib.rs](src/lib.rs) registers the VM constructors,
+class attributes, instance attributes and methods implemented in [vm/errors.rs](vm/errors.rs).
+A worker built without Pydantic keeps the shared exception identities and omits these hooks.
+
+Direct Rust callers can inspect validation details with `error.data().validation()` and user errors with
+`error.data().pydantic_user()`.
+The worker protocol carries the exception name, rendered message and traceback.
+The Python client reconstructs the closest supported parent, following the declared bases.
 
 ## Testing
 

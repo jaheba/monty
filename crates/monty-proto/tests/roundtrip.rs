@@ -455,6 +455,27 @@ fn exception_without_traceback_round_trips() {
     assert_eq!(back, exc);
 }
 
+/// Rust callers see the structured payload. The worker protocol sends only
+/// the exception identity, rendered message and traceback for extension errors.
+#[test]
+fn extension_errors_keep_their_rendering_on_the_wire() {
+    for code in [
+        "from pydantic import TypeAdapter\nTypeAdapter(int).validate_python('bad')",
+        "from pydantic import PydanticUserError\nraise PydanticUserError('bad', code='example')",
+    ] {
+        let exc = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default())
+            .unwrap()
+            .run_no_limits(vec![])
+            .unwrap_err();
+        assert!(exc.data().validation().is_some() || exc.data().pydantic_user().is_some());
+        let back = MontyException::try_from(pb::RaisedException::from(&exc)).unwrap();
+        assert_eq!(back.exc_type(), exc.exc_type());
+        assert_eq!(back.message(), exc.message());
+        assert_eq!(back.traceback(), exc.traceback());
+        assert_eq!(back.data(), &ExcData::None);
+    }
+}
+
 /// A raised exception whose type a newer peer added decodes as `Exception`, its message led by the name.
 #[test]
 fn unknown_raised_exception_falls_back_to_exception() {

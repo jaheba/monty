@@ -74,10 +74,17 @@ pub(crate) fn exc_type_from_wire<E>(
     }
 }
 
+// Extension payloads stay local. The wire message carries their rendered text.
+macro_rules! wire_payloads {
+    ($types:tt [$($variant:ident $info:tt),*] $data:expr, $($arms:tt)*) => {
+        match $data { $(ExcData::$variant(_) => None,)* $($arms)* }
+    };
+}
+
 /// Maps monty's `ExcData` onto the wire message; `ExcData::None` becomes an
 /// absent field rather than an empty message.
 fn pb_exc_data(data: &ExcData) -> Option<pb::ExcData> {
-    match data {
+    monty_types::extension_exceptions! { wire_payloads data,
         ExcData::None => None,
         ExcData::Unicode(unicode) => Some(pb::ExcData {
             kind: Some(pb::exc_data::Kind::Unicode(pb::UnicodeErrorData::from(
@@ -87,8 +94,6 @@ fn pb_exc_data(data: &ExcData) -> Option<pb::ExcData> {
         ExcData::Json(json) => Some(pb::ExcData {
             kind: Some(pb::exc_data::Kind::Json(pb::JsonErrorData::from(json.as_ref()))),
         }),
-        // The pydantic payloads stay inside the worker: the message carries the rendering.
-        ExcData::Validation(_) | ExcData::PydanticUser(_) => None,
     }
 }
 

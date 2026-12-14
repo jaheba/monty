@@ -17,8 +17,6 @@ use serde::{
 };
 use strum::VariantNames;
 
-#[cfg(feature = "pydantic")]
-use crate::modules::pydantic::errors::ValidationMethods;
 use crate::{
     args::ArgValues,
     builtins::{
@@ -97,6 +95,15 @@ pub(crate) enum Constructor {
     Call(for<'h> fn(&mut VM<'h>, ArgValues) -> RunResult<CallResult>),
     /// Shared by a family of types, so it is told which one was called.
     Typed(for<'h> fn(Type, &mut VM<'h>, ArgValues) -> RunResult<Value>),
+}
+
+macro_rules! exception_attrs {
+    ($constructors:tt [$($class:ident => $table:path),*] $getters:tt $methods:tt $exc:expr) => {
+        match $exc {
+            $(ExcType::$class => Some(<$table as PyAttrs<'static>>::TABLE),)*
+            _ => None,
+        }
+    };
 }
 
 impl TypeDef {
@@ -181,18 +188,6 @@ impl TypeDef {
         self
     }
 
-    /// Keep the shared exception identity even when its native methods are absent.
-    const fn validation_methods(self) -> Self {
-        #[cfg(feature = "pydantic")]
-        {
-            self.attrs(<ValidationMethods as PyAttrs<'static>>::TABLE)
-        }
-        #[cfg(not(feature = "pydantic"))]
-        {
-            self
-        }
-    }
-
     /// Registers the attributes defined by this type.
     const fn attrs(mut self, attrs: AttrTable) -> Self {
         self.attrs = Some(attrs);
@@ -214,6 +209,7 @@ impl TypeDef {
     /// An exception class: subclassable, constructed by [`exc_new`], reported to hosts as `exc`.
     const fn exc(mut self, exc: ExcType) -> Self {
         self.exc = Some(exc);
+        self.attrs = exception_hooks!(exception_attrs exc);
         self.basetype = true;
         self.ctor = Constructor::Typed(exc_new);
         self
@@ -489,10 +485,6 @@ impl Type {
             Self::StaticMethod => 171,
             Self::MethodDescriptor => 172,
             Self::Super => 173,
-            Self::ValidationError => 175,
-            Self::PydanticSerializationError => 176,
-            Self::PydanticUserError => 177,
-            Self::PydanticSchemaGenerationError => 178,
         }
     }
 
@@ -1375,19 +1367,6 @@ extension_classes! { register_types
         .builtin()
         .basetype()
         .ctor(Constructor::Value(super_new)),
-    /// `pydantic_core.ValidationError`, carrying its line errors as plain data.
-    ValidationError("pydantic_core._pydantic_core.ValidationError", ValueError)
-        .exc(ExcType::ValidationError)
-        .validation_methods(),
-    /// `pydantic_core.PydanticSerializationError`, for a value with no JSON form.
-    PydanticSerializationError("pydantic_core._pydantic_core.PydanticSerializationError", ValueError)
-        .exc(ExcType::PydanticSerializationError),
-    /// `pydantic.errors.PydanticUserError`, the base of pydantic's API-misuse errors.
-    PydanticUserError("pydantic.errors.PydanticUserError", RuntimeError)
-        .exc(ExcType::PydanticUserError),
-    /// `pydantic.errors.PydanticSchemaGenerationError`, for a type with no schema.
-    PydanticSchemaGenerationError("pydantic.errors.PydanticSchemaGenerationError", PydanticUserError)
-        .exc(ExcType::PydanticSchemaGenerationError),
 }
 
 #[cfg(test)]

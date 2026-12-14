@@ -136,3 +136,44 @@ gc.collect()
         "expected the adapter and class to be collected"
     );
 }
+
+/// Re-raising must preserve the data the Rust API exposes and the exception
+/// semantics Python observed while the exception was still in the VM.
+#[test]
+fn extension_exceptions_retain_their_payloads() {
+    let validation = run(r"
+from pydantic import TypeAdapter, ValidationError
+try:
+    TypeAdapter(list[int]).validate_python(['bad'])
+except ValueError as exc:
+    assert type(exc) is ValidationError
+    assert exc.args == ()
+    assert repr(exc) == str(exc)
+    assert exc.error_count() == 1
+    assert exc.errors()[0]['loc'] == (0,)
+    raise
+")
+    .unwrap_err();
+    assert_eq!(validation.exc_type(), ExcType::ValidationError);
+    let data = validation.data().validation().unwrap();
+    assert_eq!(data.title, "list[int]");
+    assert_eq!(data.line_errors[0].error_type, "int_parsing");
+    assert_eq!(data.line_errors[0].input, MontyObject::string("bad"));
+
+    let user = run(r#"
+from pydantic import PydanticUserError, PydanticSchemaGenerationError
+assert issubclass(PydanticUserError, RuntimeError)
+try:
+    raise PydanticSchemaGenerationError('bad hint')
+except PydanticUserError as exc:
+    assert exc.args == ('bad hint',)
+    assert exc.message == 'bad hint'
+    assert repr(exc) == "PydanticSchemaGenerationError('bad hint')"
+    raise
+"#)
+    .unwrap_err();
+    assert_eq!(user.exc_type(), ExcType::PydanticSchemaGenerationError);
+    let data = user.data().pydantic_user().unwrap();
+    assert_eq!(data.message, "bad hint");
+    assert_eq!(data.code.as_deref(), Some("schema-for-unknown-type"));
+}

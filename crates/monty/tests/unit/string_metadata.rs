@@ -107,3 +107,54 @@ fn cached_character_lengths_use_zero_as_the_sentinel() {
 fn interned_string_slots_stay_compact() {
     assert_eq!(size_of::<Option<InternedString>>(), 40);
 }
+
+/// Dispatch tags are build-local. A name from an omitted extension still
+/// interns as ordinary text and keeps its ID when the interner is restored.
+#[test]
+fn extension_strings_follow_the_compiled_modules() {
+    let interns = Interns::new("");
+    let mut pending = CompileInterns::new(&interns);
+    let names = [
+        "pydantic",
+        "TypeAdapter",
+        "ValidationError",
+        "_parent_depth",
+        "validate_python",
+        "from_exception_data",
+        "include_url",
+        "type",
+    ];
+    let ids = names.map(|text| pending.intern(text));
+    pending.commit();
+    let restored: Interns = serde_json::from_slice(&serde_json::to_vec(&interns).unwrap()).unwrap();
+    for (text, id) in names.into_iter().zip(ids) {
+        for table in [&interns, &restored] {
+            assert_eq!(table.intern_runtime(text), id);
+            assert_eq!(table.get_str(id), text);
+            assert_eq!(table.static_string(id).is_some(), cfg!(feature = "pydantic"), "{text}");
+        }
+    }
+    for text in ["strict", "context", "__version__"] {
+        assert!(
+            restored.static_string(restored.intern_runtime(text)).is_some(),
+            "{text}"
+        );
+    }
+}
+
+/// A lookup must recover the same tag for every spelling, including extension
+/// names appended after the core variants. Only the reserved IDs are fixed.
+#[test]
+fn static_string_tags_round_trip() {
+    let interns = Interns::new("");
+    for tag in (0..).map_while(StaticStrings::from_repr) {
+        let text: &'static str = tag.into();
+        assert_eq!(text.parse::<StaticStrings>().unwrap(), tag);
+        let id = interns.intern_static(tag);
+        assert_eq!(interns.static_string(id), Some(tag));
+        assert_eq!(interns.get_str(id), text);
+    }
+    for (index, text) in RESERVED_STRS.iter().enumerate() {
+        assert_eq!(interns.intern_runtime(text).index(), index);
+    }
+}

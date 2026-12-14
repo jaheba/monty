@@ -25,7 +25,9 @@ use crate::{
         arena::{Arena, ArenaExt, ValidatorId},
         build,
         catalogue::ErrorType,
-        errors::{ValError, ValResult, bool_arg, into_run_error, json_indent, json_invalid_error},
+        errors::{
+            ValError, ValResult, bool_arg, into_run_error, json_indent, json_invalid_error, type_error_not_instance,
+        },
         input::State,
         json_input::JsonInput,
         python_input::PyInput,
@@ -581,7 +583,7 @@ fn dump_mode(mode: &Value, vm: &VM<'_>) -> RunResult<Mode> {
         (Value::None, _) => Ok(Mode::Python),
         (_, Some("json")) => Ok(Mode::Json),
         (_, Some(_)) => Ok(Mode::Python),
-        (other, None) => Err(ExcType::type_error_not_instance(&other.py_type_name(vm), "str")),
+        (other, None) => Err(type_error_not_instance(&other.py_type_name(vm), "str")),
     }
 }
 

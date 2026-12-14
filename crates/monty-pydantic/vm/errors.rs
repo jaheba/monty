@@ -250,7 +250,7 @@ pub(crate) fn call_method<'h>(
 pub(crate) fn json_indent(indent: &Value, vm: &VM<'_>) -> RunResult<Option<usize>> {
     let overflow = |negative| {
         if negative {
-            ExcType::overflow_error_negative_unsigned()
+            overflow_error_negative_unsigned()
         } else {
             ExcType::overflow_error("int too big to convert")
         }
@@ -282,7 +282,7 @@ fn includes(url: Value, context: Value, input: Value, vm: &mut VM<'_>) -> RunRes
 pub(crate) fn bool_arg(value: &Value, vm: &VM<'_>) -> RunResult<bool> {
     match value {
         Value::Bool(flag) => Ok(*flag),
-        other => Err(ExcType::type_error_not_instance(&other.py_type_name(vm), "bool")),
+        other => Err(type_error_not_instance(&other.py_type_name(vm), "bool")),
     }
 }
 
@@ -447,8 +447,8 @@ fn from_exception_data(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult
     defer_drop!(line_errors, vm);
     defer_drop!(input_type, vm);
     defer_drop!(hide_input, vm);
-    let entries = list_items(line_errors, vm)
-        .ok_or_else(|| ExcType::type_error_not_instance(&line_errors.py_type_name(vm), "list"))?;
+    let entries =
+        list_items(line_errors, vm).ok_or_else(|| type_error_not_instance(&line_errors.py_type_name(vm), "list"))?;
     defer_drop!(entries, vm);
     let mode = match input_type {
         None => None,
@@ -456,7 +456,7 @@ fn from_exception_data(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult
             value
                 .as_str(vm)
                 .map(str::to_owned)
-                .ok_or_else(|| ExcType::type_error_not_instance(&value.py_type_name(vm), "str"))?,
+                .ok_or_else(|| type_error_not_instance(&value.py_type_name(vm), "str"))?,
         ),
     };
     let hide_input = match hide_input {
@@ -466,7 +466,7 @@ fn from_exception_data(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult
     let title = title
         .as_str(vm)
         .map(str::to_owned)
-        .ok_or_else(|| ExcType::type_error_arg_not_instance("title", &title.py_type_name(vm), "str"))?;
+        .ok_or_else(|| type_error_arg_not_instance("title", &title.py_type_name(vm), "str"))?;
     let mut lines = DropGuard::new(Vec::with_capacity(entries.len()), vm);
     let (lines_mut, vm) = lines.as_parts_mut();
     let mut loc_text_since_check = 0;
@@ -498,7 +498,7 @@ fn list_items(value: &Value, vm: &VM<'_>) -> Option<Vec<Value>> {
 /// One `from_exception_data` entry: a dict with `type`, `loc`, `input` and an optional `ctx`.
 fn line_from_dict(entry: &Value, loc_text_since_check: &mut usize, vm: &mut VM<'_>) -> RunResult<LineError> {
     if !matches!(entry, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Dict(_))) {
-        return Err(ExcType::type_error_not_instance(&entry.py_type_name(vm), "dict"));
+        return Err(type_error_not_instance(&entry.py_type_name(vm), "dict"));
     }
     let get = |name: &str, vm: &VM<'_>| {
         dict_of(entry, vm)
@@ -515,9 +515,7 @@ fn line_from_dict(entry: &Value, loc_text_since_check: &mut usize, vm: &mut VM<'
     defer_drop!(ctx, vm);
     let ctx_pairs = match ctx {
         None => Vec::new(),
-        Some(ctx) => {
-            dict_pairs(ctx, vm).ok_or_else(|| ExcType::type_error_not_instance(&ctx.py_type_name(vm), "dict"))?
-        }
+        Some(ctx) => dict_pairs(ctx, vm).ok_or_else(|| type_error_not_instance(&ctx.py_type_name(vm), "dict"))?,
     };
     defer_drop!(ctx_pairs, vm);
     let error_type = catalogue::from_name(&type_name, ctx_pairs, vm)?;
@@ -681,5 +679,37 @@ pub(crate) fn user_error_getattr<'h>(data: &PydanticUserErrorData, attr: &PyStr<
                 .map_or(Value::None, |code| Value::from_str(code.clone(), vm.heap)),
         ),
         _ => None,
+    }
+}
+
+/// `TypeError: 'X' object is not an instance of 'Y'`, PyO3's wording for a
+/// failed downcast in pydantic-core; `None` reads `'None' is not an instance of 'Y'`.
+#[must_use]
+pub(crate) fn type_error_not_instance(type_: &str, expected: &str) -> RunError {
+    SimpleException::new_msg(ExcType::TypeError, not_instance_msg(type_, expected)).into()
+}
+
+/// `OverflowError: can't convert negative int to unsigned`, for a negative unsigned argument.
+#[must_use]
+fn overflow_error_negative_unsigned() -> RunError {
+    SimpleException::new_msg(ExcType::OverflowError, "can't convert negative int to unsigned").into()
+}
+
+/// [`type_error_not_instance`] for a named argument: `argument 'a': 'X' object is not ...`.
+#[must_use]
+fn type_error_arg_not_instance(arg: &str, type_: &str, expected: &str) -> RunError {
+    SimpleException::new_msg(
+        ExcType::TypeError,
+        format!("argument '{arg}': {}", not_instance_msg(type_, expected)),
+    )
+    .into()
+}
+
+/// The body of PyO3's downcast error, which names `None` without "object".
+fn not_instance_msg(type_: &str, expected: &str) -> String {
+    if type_ == "NoneType" {
+        format!("'None' is not an instance of '{expected}'")
+    } else {
+        format!("'{type_}' object is not an instance of '{expected}'")
     }
 }

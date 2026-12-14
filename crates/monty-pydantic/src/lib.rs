@@ -8,6 +8,7 @@ pub mod catalogue;
 pub mod coerce;
 pub mod errors;
 pub mod input;
+mod strings;
 
 use std::fmt::Write;
 
@@ -100,3 +101,24 @@ pub fn timedelta(delta: &MontyTimeDelta) -> String {
 }
 
 include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
+
+/// Operations that require the live interpreter. Hosts only need the exception schema.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! exception_hooks {
+    ($root:ident $consumer:ident $($args:tt)*) => {
+        $consumer! {
+            [
+                PydanticUserError => $root::modules::pydantic::errors::new_user_error,
+                PydanticSchemaGenerationError => $root::modules::pydantic::errors::new_user_error
+            ]
+            [ValidationError => $root::modules::pydantic::errors::ValidationMethods]
+            [
+                Validation => $root::modules::pydantic::errors::getattr,
+                PydanticUser => $root::modules::pydantic::errors::user_error_getattr
+            ]
+            [Validation => $root::modules::pydantic::errors::call_method]
+            $($args)*
+        }
+    };
+}

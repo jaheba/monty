@@ -5,6 +5,8 @@ pub const MONTY_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod args;
 mod builtins;
+#[macro_use]
+mod extension_exceptions;
 mod exceptions;
 pub mod extension;
 mod file_mode;
@@ -26,9 +28,11 @@ mod virtual_path;
 pub use crate::{
     builtins::BuiltinsFunctions,
     exceptions::{
-        CodeLoc, ExcData, ExcType, JsonErrorData, LocItem, MontyException, PydanticUserErrorData, SourceRange,
-        StackFrame, UnicodeErrorData, UnicodeErrorObject, ValidationErrorData, ValidationInputType,
-        ValidationLineError, unicode_decode_error_msg,
+        CodeLoc, ExcData, ExcType, JsonErrorData, MontyException, SourceRange, StackFrame, UnicodeErrorData,
+        UnicodeErrorObject, unicode_decode_error_msg,
+    },
+    extension_exceptions::{
+        LocItem, PydanticUserErrorData, ValidationErrorData, ValidationInputType, ValidationLineError,
     },
     file_mode::FileMode,
     format::{FormatComplex, FormatFloat, StringRepr, bytes_repr, bytes_repr_fmt, string_repr_fmt, utf8_error_reason},

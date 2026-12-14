@@ -128,7 +128,7 @@ lint-md: ## Check markdown formatting with mdformat
 format: format-rs format-py format-js format-md ## Format Rust code, this does not format Python code as we have to be careful with that
 
 .PHONY: lint-rs
-lint-rs:  ## Lint Rust code with clippy and import checks
+lint-rs: check-extension-exceptions  ## Lint Rust code with clippy and import checks
 	@cargo clippy --version
 	cargo clippy --workspace --tests -p monty-bench --benches -- -D warnings
 	cargo clippy --workspace --tests --all-features -- -D warnings
@@ -137,6 +137,15 @@ lint-rs:  ## Lint Rust code with clippy and import checks
 .PHONY: clippy-fix
 clippy-fix: ## Fix Rust code with clippy
 	cargo clippy --workspace --tests -p monty-bench --benches --all-features --fix --allow-dirty
+
+.PHONY: generate-extension-exceptions
+generate-extension-exceptions:  ## Publish the extension exception schema into the standalone host crate
+	@echo '// Generated from crates/monty-pydantic/exceptions.rs. Run make generate-extension-exceptions.' > crates/monty-types/src/extension_exceptions.rs
+	@cat crates/monty-pydantic/exceptions.rs >> crates/monty-types/src/extension_exceptions.rs
+
+.PHONY: check-extension-exceptions
+check-extension-exceptions:  ## Check that the host exception schema matches the extension
+	@tail -n +2 crates/monty-types/src/extension_exceptions.rs | cmp - crates/monty-pydantic/exceptions.rs
 
 .PHONY: generate-proto
 generate-proto: ## Regenerate monty-proto's checked-in code from the .proto schema

@@ -16,6 +16,18 @@ use pyo3::{
     types::{PyBytes, PyString, PyTuple},
 };
 
+// Rebuild the nearest supported parent for each extension exception. The
+// parent chain is fixed at compile time, including extension-defined bases.
+macro_rules! python_exceptions {
+    ([$($class:ident($name:literal, $code:literal, $base:ident, $id:literal)),*]
+     $payloads:tt $ty:ident, $py:ident, $msg:ident, $($arms:tt)*) => {
+        match $ty {
+            $(ExcType::$class => exc_monty_to_py($py, MontyException::new(ExcType::$base, Some($msg))),)*
+            $($arms)*
+        }
+    };
+}
+
 /// Converts Monty's `MontyException` to the matching Python exception value.
 /// Traceback info is folded into the message, since PyO3 doesn't expose direct
 /// traceback manipulation.
@@ -25,7 +37,7 @@ pub fn exc_monty_to_py(py: Python<'_>, mut exc: MontyException) -> PyErr {
     let exc_data = exc.take_data();
     let msg = exc.into_message().unwrap_or_default();
 
-    match exc_type {
+    monty_types::extension_exceptions! { python_exceptions exc_type, py, msg,
         ExcType::Exception => exceptions::PyException::new_err(msg),
         ExcType::BaseException => exceptions::PyBaseException::new_err(msg),
         ExcType::SystemExit => exceptions::PySystemExit::new_err(msg),
@@ -71,10 +83,6 @@ pub fn exc_monty_to_py(py: Python<'_>, mut exc: MontyException) -> PyErr {
         ExcType::UnicodeDecodeError | ExcType::UnicodeEncodeError => unicode_error_to_py(py, exc_type, exc_data, msg),
         ExcType::JsonDecodeError => json_decode_error_to_py(py, exc_data, msg),
         ExcType::TomlDecodeError => toml_decode_error_to_py(py, exc_data, msg),
-        // pydantic's classes are not rebuilt on the host; the rendered message
-        // crosses under the builtin parent each inherits from.
-        ExcType::ValidationError | ExcType::PydanticSerializationError => exceptions::PyValueError::new_err(msg),
-        ExcType::PydanticUserError | ExcType::PydanticSchemaGenerationError => exceptions::PyRuntimeError::new_err(msg),
         ExcType::ImportError => exceptions::PyImportError::new_err(msg),
         ExcType::ModuleNotFoundError => exceptions::PyModuleNotFoundError::new_err(msg),
         ExcType::OSError => exceptions::PyOSError::new_err(msg),
