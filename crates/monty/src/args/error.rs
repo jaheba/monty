@@ -3,8 +3,36 @@
 
 use std::fmt;
 
-use super::{ErrorFamily, ParamKind, ParamSpec};
+use super::{ArgRange, ErrorFamily, ParamKind, ParamSpec};
 use crate::exception_private::{Arity, ExcType, ExcTypeExt, RunError};
+
+impl Arity {
+    /// Fixed C signatures qualify the positional count, except that unary
+    /// methods report excess arguments against the total limit of one.
+    #[cold]
+    pub(super) fn c_positional(self, name: &str, given: usize) -> RunError {
+        match self {
+            Self::Exactly(1) if given > 1 => Self::AtMost(1).takes(name, given),
+            Self::Exactly(_) => self.positional(name, given),
+            _ => self.takes(name, given),
+        }
+    }
+
+    /// Both tuple parsers collapse a fixed range to an exact count.
+    pub(super) fn check(range: impl Into<ArgRange>, given: usize) -> Result<(), Self> {
+        let ArgRange(range) = range.into();
+        let (min, max) = range.into_inner();
+        if (min..=max).contains(&given) {
+            Ok(())
+        } else if min == max {
+            Err(Self::Exactly(min))
+        } else if given < min {
+            Err(Self::AtLeast(min))
+        } else {
+            Err(Self::AtMost(max))
+        }
+    }
+}
 
 impl ParamSpec {
     /// Anonymous C format strings omit the callable's name and parentheses.
@@ -74,27 +102,20 @@ impl ParamSpec {
         }
     }
 
-    /// Tuple parsers check a closed range. Other C parsers can fill required
-    /// slots by keyword, so only positional-only slots impose a minimum here.
+    /// Tuple parsers accept only positionals and differ only in wording.
+    pub(super) fn check_tuple(&self, given: usize) -> Result<(), RunError> {
+        Arity::check(self.n_required_positional..=self.n_positional, given).map_err(|arity| match self.family {
+            ErrorFamily::ParseTuple => arity.takes(self.func_name, given),
+            _ => arity.expected(self.func_name, given),
+        })
+    }
+
     #[cold]
     pub(super) fn positional_error(&self, n_pos: usize, n_kw: usize) -> RunError {
         let name = self.func_name;
         let (min, max) = (self.n_required_positional, self.n_positional);
         let total = n_pos + n_kw;
         let slots = self.params.len();
-        if matches!(self.family, ErrorFamily::Unpack | ErrorFamily::ParseTuple) {
-            let arity = if min == max {
-                Arity::Exactly(max)
-            } else if n_pos < min {
-                Arity::AtLeast(min)
-            } else {
-                Arity::AtMost(max)
-            };
-            return match self.family {
-                ErrorFamily::ParseTuple => arity.takes(name, n_pos),
-                _ => arity.expected(name, n_pos),
-            };
-        }
 
         // Vectorcall bypasses the clinic parser when no keywords were passed.
         if self.vectorcall && n_kw == 0 && n_pos > max {
@@ -137,3 +158,7 @@ fn anonymous_overflow(max: usize, total: usize, kind: &str) -> RunError {
         "function takes at most {max} {kind}arguments ({total} given)"
     ))
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/arg_range.rs"]
+mod tests;

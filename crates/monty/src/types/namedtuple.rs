@@ -30,12 +30,12 @@ use monty_macros::pyattrs;
 /// named access improves usability and readability.
 use super::{CmpOrder, PyTrait, tuple::TupleIterator};
 use crate::{
-    args::{ArgValues, KwargsValues},
+    args::{ArgValues, KwargsValues, unpack},
     builtins::{BuiltinsFunctions, type_::builtin_type_mro},
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     defer_drop, defer_drop_mut,
     dump_upgrade::names::StoredNames,
-    exception_private::{Arity, ExcType, ExcTypeExt, RunError, RunResult},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     hash::{HashValue, identity_hash},
     heap::{
         DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput,
@@ -705,19 +705,14 @@ impl<'h> HeapRead<'h, NamedTuple> {
         defer_drop!(pos_args, vm);
 
         let len = self.get(vm.heap).len();
-        let (value, start, end) = match pos_args.as_slice() {
-            [] => return Err(Arity::AtLeast(1).expected("tuple.index", 0)),
-            [value] => (value, 0, len),
-            [value, start_arg] => {
-                let start = normalize_sequence_index(value_to_i64_bound(start_arg, vm)?, len);
-                (value, start, len)
-            }
-            [value, start_arg, end_arg] => {
-                let start = normalize_sequence_index(value_to_i64_bound(start_arg, vm)?, len);
-                let end = normalize_sequence_index(value_to_i64_bound(end_arg, vm)?, len).max(start);
-                (value, start, end)
-            }
-            other => return Err(Arity::AtMost(3).expected("tuple.index", other.len())),
+        let ([value], [start, end]) = unpack("tuple.index", pos_args.as_slice())?;
+        let start = match start {
+            Some(arg) => normalize_sequence_index(value_to_i64_bound(arg, vm)?, len),
+            None => 0,
+        };
+        let end = match end {
+            Some(arg) => normalize_sequence_index(value_to_i64_bound(arg, vm)?, len).max(start),
+            None => len,
         };
 
         let iter = self.iter(vm)?;

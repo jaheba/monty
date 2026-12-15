@@ -16,8 +16,8 @@ use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{Arity, ExcType, ExcTypeExt, RunResult},
-    heap::{DropGuard, DropWithContext},
+    exception_private::{ExcType, ExcTypeExt, RunResult},
+    heap::DropGuard,
     intern::StaticStrings,
     modules::ModuleFunctions,
     os_dispatch::PostConversionEffect,
@@ -147,21 +147,8 @@ fn load_then_call(
     Ok(file.buffer_load_call(vm, effect))
 }
 
-/// The positional shape of `reader()` / `writer()`: CPython unpacks them with
-/// `PyArg_UnpackTuple(args, "", 1, 2)` before the dialect kwargs are parsed.
-/// Hands `args` back on success and releases them on failure.
-fn check_positional_shape(name: &str, args: ArgValues, vm: &mut VM<'_>) -> RunResult<ArgValues> {
-    let error = match args.count() {
-        0 => Arity::AtLeast(1).expected(name, 0),
-        n if n > 2 => Arity::AtMost(2).expected(name, n),
-        _ => return Ok(args),
-    };
-    args.drop_with(vm);
-    Err(error)
-}
-
 /// `reader(csvfile, dialect='excel', **fmtparams)` and `writer(...)`, as CPython parses them:
-/// the positionals by `PyArg_UnpackTuple` (checked first by `check_positional_shape`), the
+/// the positionals by `PyArg_UnpackTuple` (checked first by `check_positional`), the
 /// format parameters by `Dialect`'s anonymous `PyArg_ParseTupleAndKeywords`.
 #[derive(FromArgs)]
 #[from_args(name = "reader", style = c)]
@@ -207,7 +194,7 @@ impl FmtParamArgs {
 
 /// Builds a `_csv.reader` from already-loaded (or non-file) input.
 fn reader_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let args = check_positional_shape("reader", args, vm)?;
+    let args = args.check_positional("reader", 1..=2, vm)?;
     let (csvfile, dialect, params) = FmtParamArgs::from_args(args, vm)?.into_parts();
     defer_drop!(csvfile, vm);
     defer_drop!(dialect, vm);
@@ -218,7 +205,7 @@ fn reader_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
 /// `csv.writer(csvfile, dialect='excel', **fmtparams)`.
 fn call_writer(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let args = check_positional_shape("writer", args, vm)?;
+    let args = args.check_positional("writer", 1..=2, vm)?;
     let (target, dialect, params) = FmtParamArgs::from_args(args, vm)?.into_parts();
     defer_drop!(dialect, vm);
     let mut target_guard = DropGuard::new(target, vm);

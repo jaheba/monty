@@ -4,7 +4,7 @@ use crate::{
     args::ArgValues,
     bytecode::VM,
     defer_drop,
-    exception_private::{Arity, ExcType, ExcTypeExt, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     heap::{DropGuard, DropWithContext},
     types::{List, Tuple},
     value::Value,
@@ -58,15 +58,20 @@ pub fn builtin_enumerate(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// zero positionals with an unrecognised keyword shape reports the missing
 /// `iterable` even when `iterable=` was actually passed.
 fn extract_enumerate_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Value, Option<Value>)> {
+    // With only keywords CPython reports a missing iterable for unrecognised
+    // shapes, even for `enumerate(start=1, x=1, iterable=[1])`.
+    let args = if args.count() == 0 {
+        args
+    } else {
+        args.check_total("enumerate", ..=2, vm)?
+    };
     let (mut pos, kwargs) = args.into_parts();
-    let n_pos = pos.len();
-    let total = n_pos + kwargs.len();
     let mut kw = kwargs.into_iter();
     // Pull up to two of each stream; each accepted call shape is one pattern
     // arm, and the catch-all owns the leftovers on the arity-error path.
     match (pos.next(), pos.next(), kw.next(), kw.next()) {
         // enumerate(x) / enumerate(x, s)
-        (Some(iterable), start, None, None) if total <= 2 => Ok((iterable, start)),
+        (Some(iterable), start, None, None) => Ok((iterable, start)),
         // enumerate(x, start=s)
         (Some(iterable), None, Some(kv), None) => match take_kwarg(kv, "start", vm) {
             Ok(start) => Ok((iterable, Some(start))),
@@ -78,21 +83,13 @@ fn extract_enumerate_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Value,
         // enumerate(iterable=x)
         (None, None, Some(kv), None) => Ok((take_kwarg(kv, "iterable", vm)?, None)),
         // enumerate(iterable=x, start=s) — either keyword order
-        (None, None, Some(kv0), Some(kv1)) if total == 2 => two_kwarg_form(kv0, kv1, vm),
+        (None, None, Some(kv0), Some(kv1)) if kw.len() == 0 => two_kwarg_form(kv0, kv1, vm),
         // Anything else is an arity error.
         (p0, p1, k0, k1) => {
             ((p0, p1), (k0, k1)).drop_with(vm);
             pos.drop_with(vm);
             kw.drop_with(vm);
-            if n_pos == 0 {
-                // CPython reports the missing `iterable` for every
-                // zero-positional shape it doesn't recognise — even
-                // `enumerate(start=1, x=1, iterable=[1])`.
-                Err(ExcType::type_error_missing_required_no_pos("enumerate", "iterable"))
-            } else {
-                // `n_pos > 0` in this arm, so never the all-keyword wording.
-                Err(Arity::AtMost(2).takes("enumerate", total))
-            }
+            Err(ExcType::type_error_missing_required_no_pos("enumerate", "iterable"))
         }
     }
 }

@@ -3,7 +3,7 @@
 use crate::{
     args::ArgValues,
     bytecode::VM,
-    exception_private::{Arity, RunError, RunResult},
+    exception_private::{RunError, RunResult},
     heap::{DropGuard, DropWithContext, HeapReader},
     resource_checks::check_estimated_size,
     sorting::parse_and_sort,
@@ -37,14 +37,8 @@ fn clone_items_with_checks(
 /// unknown-kwarg errors uniformly read `sort() got an unexpected keyword
 /// argument 'X'` without any wording overrides.
 pub fn builtin_sorted(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let (mut pos_iter, kwargs) = args.into_parts();
-    let pos_count = pos_iter.len();
-    if pos_count != 1 {
-        pos_iter.drop_with(vm);
-        kwargs.drop_with(vm);
-        return Err(Arity::Exactly(1).expected("sorted", pos_count));
-    }
-    let iterable = pos_iter.next().expect("checked pos_count == 1");
+    let (mut pos_iter, kwargs) = args.check_positional("sorted", 1, vm)?.into_parts();
+    let iterable = pos_iter.next().expect("checked one positional argument");
 
     let items = if let Some(items) = SequenceItems::from_value(&iterable, vm.heap) {
         let res = clone_items_with_checks(items, vm.heap);

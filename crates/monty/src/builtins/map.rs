@@ -4,22 +4,15 @@ use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{Arity, ExcType, ExcTypeExt, RunResult},
-    heap::{DropGuard, DropWithContext},
+    exception_private::{ExcType, ExcTypeExt, RunResult},
+    heap::DropGuard,
     types::{PyTrait, map_filter::MapFilter},
     value::Value,
 };
 
 /// Binds `map(function, iterable, *iterables, strict=False)` without consuming any source.
 pub fn builtin_map(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let keyword_count = match &args {
-        ArgValues::Kwargs(kwargs) | ArgValues::ArgsKargs { kwargs, .. } => kwargs.len(),
-        _ => 0,
-    };
-    if keyword_count > 1 {
-        args.drop_with(vm);
-        return Err(Arity::AtMost(1).keyword("map", keyword_count));
-    }
+    let args = args.check_keywords("map", ..=1, vm)?;
     let MapArgs { args, strict } = MapArgs::from_args(args, vm)?;
     let mut sources = DropGuard::new(args, vm);
     let strict = {

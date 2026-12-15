@@ -134,9 +134,7 @@ fn bind_slow<const N: usize>(
             let name = spec.kwarg_error_name.unwrap_or(spec.func_name);
             return Err(ExcType::type_error_no_kwargs(name));
         }
-        if !(spec.n_required_positional..=spec.n_positional).contains(&n_pos) {
-            return Err(spec.positional_error(n_pos, n_kw));
-        }
+        spec.check_tuple(n_pos)?;
     }
     // Vectorcall checks positional overflow before the total count.
     if spec.vectorcall && n_kw == 0 && n_pos > spec.n_positional {

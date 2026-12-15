@@ -3,10 +3,10 @@
 use monty_types::ExcType;
 
 use crate::{
-    args::ArgValues,
+    args::{ArgValues, unpack},
     bytecode::{CallResult, PendingLookupEffect, VM},
     defer_drop,
-    exception_private::{ExcTypeExt, RunError, RunResult, SimpleException},
+    exception_private::{RunError, RunResult, SimpleException},
     frozen::FrozenFunction,
     heap::DropWithContext,
     types::{
@@ -39,11 +39,7 @@ pub fn builtin_hasattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult
     let positional = args.into_pos_only("hasattr", vm.heap)?;
     defer_drop!(positional, vm);
 
-    let (object, name) = match positional.as_slice() {
-        [object, name] => (object, name),
-        other => return Err(ExcType::type_error_arg_count("hasattr", 2, other.len())),
-    };
-
+    let ([object, name], []) = unpack("hasattr", positional.as_slice())?;
     let Some(name) = PyStr::from_value(name, vm).map(|s| s.resolve_interned(vm)) else {
         return Err(SimpleException::new_msg(
             ExcType::TypeError,

@@ -8,7 +8,7 @@ use crate::{
     builtins::Builtins,
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
-    exception_private::{Arity, ExcType, ExcTypeExt, RunError, RunResult},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     frozen::FrozenFunction,
     heap::{
         DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadMut,
@@ -191,18 +191,9 @@ impl Deque {
     /// Constructs a deque from the `collections.deque(...)` call.
     ///
     /// `deque([iterable[, maxlen]])` — both arguments are positional-or-keyword.
-    /// The over-arity case is pre-checked because CPython's wording here
-    /// (`deque() takes at most 2 arguments (N given)`) omits the word
-    /// "positional" that every `FromArgs` style emits.
+    /// CPython counts only positionals for overflow, even with keyword arguments.
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-        if let ArgValues::ArgsKargs { args: positional, .. } = &args
-            && positional.len() > 2
-        {
-            let given = args.count();
-            args.drop_with(vm);
-            return Err(Arity::AtMost(2).takes("deque", given));
-        }
-
+        let args = args.check_c_positional("deque", ..=2, vm)?;
         let DequeArgs { iterable, maxlen } = DequeArgs::from_args(args, vm)?;
 
         // `maxlen` is validated before the iterable is consumed (CPython order), so

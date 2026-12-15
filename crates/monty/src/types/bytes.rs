@@ -73,12 +73,12 @@ use super::{CmpOrder, LazyHeapSet, PyTrait, Type, TypeRef};
 /// - `maketrans(frm, to)` - Create translation table (staticmethod)
 /// - `translate(table[, delete])` - Character translation
 use crate::{
-    args::{ArgValues, FromArgs, StrArg},
+    args::{ArgValues, FromArgs, StrArg, unpack},
     builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
     codecs::Codec,
     defer_drop,
-    exception_private::{Arity, ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     frozen::{FrozenFunction, FrozenFunctions},
     hash::{HashValue, hash_python_bytes},
     heap::{DropGuard, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReader, HeapView, heap_read_ref_as_field},
@@ -924,15 +924,10 @@ fn parse_bytes_prefix_suffix_args(
     let pos = args.into_pos_only(method, vm.heap)?;
     defer_drop!(pos, vm);
 
-    match pos.as_slice() {
-        [prefix_value, bounds @ ..] if bounds.len() <= 2 => {
-            let prefix = extract_bytes_for_prefix_suffix(prefix_value, method, vm)?;
-            let range = search_range(bounds.first(), bounds.get(1), len, vm)?;
-            Ok((prefix, range))
-        }
-        [] => Err(Arity::AtLeast(1).expected(method, 0)),
-        _ => Err(Arity::AtMost(3).expected(method, pos.len())),
-    }
+    let ([prefix_value], [start, end]) = unpack(method, pos.as_slice())?;
+    let prefix = extract_bytes_for_prefix_suffix(prefix_value, method, vm)?;
+    let range = search_range(start, end, len, vm)?;
+    Ok((prefix, range))
 }
 
 /// Extracts bytes (or tuple of bytes) for startswith/endswith methods.
@@ -1014,13 +1009,8 @@ fn parse_bytes_sub_args(
     // The bounds convert before `sub` is inspected, as in CPython, whose parser
     // runs the index converters and leaves the buffer check to the function body.
     // A raising `__index__` bound then costs no copy; `pos` keeps `sub` alive.
-    let (sub_value, range) = match pos.as_slice() {
-        [sub_value, bounds @ ..] if bounds.len() <= 2 => {
-            (sub_value, search_range(bounds.first(), bounds.get(1), len, vm)?)
-        }
-        [] => return Err(Arity::AtLeast(1).expected(method, 0)),
-        _ => return Err(Arity::AtMost(3).expected(method, pos.len())),
-    };
+    let ([sub_value], [start, end]) = unpack(method, pos.as_slice())?;
+    let range = search_range(start, end, len, vm)?;
     let sub = extract_bytes_only(sub_value, vm)?.to_owned();
     Ok((sub, range))
 }
@@ -1677,19 +1667,14 @@ fn parse_bytes_justify_args(method: &str, args: ArgValues, vm: &mut VM<'_>) -> R
     let pos = args.into_pos_only(method, vm.heap)?;
     defer_drop!(pos, vm);
 
-    // Free functions rather than closures: `extract_width` needs `&mut VM` for a
-    // user `__index__`, which cannot coexist with a second closure capturing the
-    // same `vm` immutably.
-    match pos.as_slice() {
-        [width_value] => Ok((extract_justify_width(width_value, vm)?, b' ')),
-        [width_value, fillbyte_value] => {
-            // Width first, so its error wins for `center('x', 'y')` as in CPython.
-            let width = extract_justify_width(width_value, vm)?;
-            Ok((width, extract_justify_fill(method, fillbyte_value, vm)?))
-        }
-        [] => Err(Arity::AtLeast(1).expected(method, 0)),
-        _ => Err(Arity::AtMost(2).expected(method, pos.len())),
-    }
+    let ([width], [fill]) = unpack(method, pos.as_slice())?;
+    // Convert width first so its error wins for `center('x', 'y')`.
+    let width = extract_justify_width(width, vm)?;
+    let fill = match fill {
+        Some(value) => extract_justify_fill(method, value, vm)?,
+        None => b' ',
+    };
+    Ok((width, fill))
 }
 
 /// Reads a justify method's `width`, clamping negatives to zero as CPython does.

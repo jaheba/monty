@@ -3,7 +3,12 @@ mod bind_python;
 mod error;
 mod from_value;
 
-use std::{mem, slice, vec::IntoIter};
+use std::{
+    array, mem,
+    ops::{RangeFrom, RangeInclusive, RangeToInclusive},
+    slice,
+    vec::IntoIter,
+};
 
 use ahash::AHashSet;
 pub(crate) use bind_native::{Bound, ErrorFamily, Param, ParamKind, ParamSpec, bind};
@@ -41,6 +46,33 @@ pub(crate) enum ArgValues {
     ArgsKargs { args: Vec<Value>, kwargs: KwargsValues },
 }
 
+/// Accepted argument counts. A single integer requires an exact count.
+pub(crate) struct ArgRange(RangeInclusive<usize>);
+
+impl From<usize> for ArgRange {
+    fn from(n: usize) -> Self {
+        Self(n..=n)
+    }
+}
+
+impl From<RangeInclusive<usize>> for ArgRange {
+    fn from(range: RangeInclusive<usize>) -> Self {
+        Self(range)
+    }
+}
+
+impl From<RangeToInclusive<usize>> for ArgRange {
+    fn from(range: RangeToInclusive<usize>) -> Self {
+        Self(0..=range.end)
+    }
+}
+
+impl From<RangeFrom<usize>> for ArgRange {
+    fn from(range: RangeFrom<usize>) -> Self {
+        Self(range.start..=usize::MAX)
+    }
+}
+
 impl ArgValues {
     /// Checks that zero arguments were passed.
     ///
@@ -66,9 +98,13 @@ impl ArgValues {
     /// Whether any keyword argument was passed.
     #[must_use]
     pub(crate) fn has_kwargs(&self) -> bool {
+        self.keyword_count() != 0
+    }
+
+    fn keyword_count(&self) -> usize {
         match self {
-            Self::Empty | Self::One(_) | Self::Two(_, _) => false,
-            Self::Kwargs(kwargs) | Self::ArgsKargs { kwargs, .. } => !kwargs.is_empty(),
+            Self::Empty | Self::One(_) | Self::Two(_, _) => 0,
+            Self::Kwargs(kwargs) | Self::ArgsKargs { kwargs, .. } => kwargs.len(),
         }
     }
 
@@ -87,6 +123,46 @@ impl ArgValues {
                 kwargs: kwargs.clone_with_heap(heap),
             },
         }
+    }
+
+    /// Check positionals with `PyArg_UnpackTuple` wording, keeping keywords for later.
+    pub(crate) fn check_positional(self, name: &str, range: impl Into<ArgRange>, vm: &mut VM<'_>) -> RunResult<Self> {
+        let given = self.count();
+        self.check_count(name, range, given, Arity::expected, vm)
+    }
+
+    /// Named C parsers can check positional counts before parsing keywords.
+    pub(crate) fn check_c_positional(self, name: &str, range: impl Into<ArgRange>, vm: &mut VM<'_>) -> RunResult<Self> {
+        let given = self.count();
+        self.check_count(name, range, given, Arity::c_positional, vm)
+    }
+
+    /// Check only keywords, as for `map(*args, strict=False)`.
+    pub(crate) fn check_keywords(self, name: &str, range: impl Into<ArgRange>, vm: &mut VM<'_>) -> RunResult<Self> {
+        let given = self.keyword_count();
+        self.check_count(name, range, given, Arity::keyword, vm)
+    }
+
+    /// Count positional and keyword arguments together.
+    pub(crate) fn check_total(self, name: &str, range: impl Into<ArgRange>, vm: &mut VM<'_>) -> RunResult<Self> {
+        let given = self.count() + self.keyword_count();
+        self.check_count(name, range, given, Arity::takes, vm)
+    }
+
+    /// Preserve all arguments on success and release both parts on failure.
+    fn check_count(
+        self,
+        name: &str,
+        range: impl Into<ArgRange>,
+        given: usize,
+        render: impl FnOnce(Arity, &str, usize) -> RunError,
+        vm: &mut VM<'_>,
+    ) -> RunResult<Self> {
+        if let Err(arity) = Arity::check(range, given) {
+            self.drop_with(vm);
+            return Err(render(arity, name, given));
+        }
+        Ok(self)
     }
 
     /// Rejects keywords before a positional-only function's arity or conversion checks.
@@ -341,6 +417,19 @@ pub(crate) enum ArgPosIter {
     One(Value),
     Two([Value; 2]),
     Vec(IntoIter<Value>),
+}
+
+/// Borrow a positional prefix and optional tail with CPython's `PyArg_UnpackTuple`
+/// diagnostics. The caller's pattern declares both counts, for example
+/// `let ([object, name], [default]) = unpack("getattr", args.as_slice())?;`.
+pub(crate) fn unpack<'a, const REQUIRED: usize, const OPTIONAL: usize>(
+    name: &str,
+    values: &'a [Value],
+) -> RunResult<(&'a [Value; REQUIRED], [Option<&'a Value>; OPTIONAL])> {
+    let given = values.len();
+    Arity::check(REQUIRED..=REQUIRED + OPTIONAL, given).map_err(|arity| arity.expected(name, given))?;
+    let (required, rest) = values.split_first_chunk().expect("required count checked");
+    Ok((required, array::from_fn(|i| rest.get(i))))
 }
 
 impl ArgPosIter {

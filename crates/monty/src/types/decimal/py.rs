@@ -25,7 +25,7 @@ use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{Arity, ExcType, ExcTypeExt, RunResult},
+    exception_private::{ExcType, ExcTypeExt, RunResult},
     expressions::CmpOperator,
     hash::{HashValue, hash_f64, hash_python_long_int, identity_hash},
     heap::{DropWithContext, HeapData, HeapId, HeapObjectRead},
@@ -1419,11 +1419,6 @@ pub(crate) fn call_context_method(
         }
         ContextMethod::CreateDecimal => {
             let args = args.reject_kwargs("Context.create_decimal", vm.heap)?;
-            let count = args.count();
-            if count > 1 {
-                args.drop_with(vm);
-                return Err(Arity::AtMost(1).expected("create_decimal", count));
-            }
             let num = args.get_zero_one_arg("create_decimal", vm.heap)?;
             defer_drop!(num, vm);
             let exact = match num {
@@ -1472,15 +1467,7 @@ fn create_fix(value: &Decimal, ctx: &mut Ctx<'_>) -> RunResult<Decimal> {
 
 /// Checks positional arity before rejecting unsupported keywords.
 fn exact_args<const N: usize>(args: ArgValues, name: &str, vm: &mut VM<'_>) -> RunResult<[Value; N]> {
-    let count = args.count();
-    if count != N {
-        args.drop_with(vm);
-        return Err(if N == 1 && count > 1 {
-            Arity::AtMost(N).takes(name, count)
-        } else {
-            Arity::Exactly(N).positional(name, count)
-        });
-    }
+    let args = args.check_c_positional(name, N, vm)?;
     let values: Vec<Value> = args.into_pos_only(name, vm.heap)?.collect();
     Ok(<[Value; N]>::try_from(values).unwrap_or_else(|_| unreachable!("count checked above")))
 }

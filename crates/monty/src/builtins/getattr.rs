@@ -3,10 +3,10 @@
 use monty_types::ExcType;
 
 use crate::{
-    args::ArgValues,
+    args::{ArgValues, unpack},
     bytecode::{CallResult, PendingLookupEffect, VM},
     defer_drop,
-    exception_private::{Arity, ExcTypeExt, RunError, RunResult, SimpleException},
+    exception_private::{ExcTypeExt, RunError, RunResult, SimpleException},
     frozen::FrozenFunction,
     heap::DropWithContext,
     types::{
@@ -41,13 +41,7 @@ pub fn builtin_getattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult
     let positional = args.into_pos_only("getattr", vm.heap)?;
     defer_drop!(positional, vm);
 
-    let (object, name, default) = match positional.as_slice() {
-        too_few @ ([] | [_]) => return Err(Arity::AtLeast(2).expected("getattr", too_few.len())),
-        [object, name] => (object, name, None),
-        [object, name, default] => (object, name, Some(default)),
-        too_many => return Err(Arity::AtMost(3).expected("getattr", too_many.len())),
-    };
-
+    let ([object, name], [default]) = unpack("getattr", positional.as_slice())?;
     let Some(attr) = PyStr::from_value(name, vm).map(|s| s.resolve_interned(vm)) else {
         let ty = name.py_type_name(vm);
         return Err(
