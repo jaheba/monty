@@ -4,7 +4,7 @@ mod error;
 mod from_value;
 
 use std::{
-    array, mem,
+    mem,
     ops::{RangeFrom, RangeInclusive, RangeToInclusive},
     slice,
     vec::IntoIter,
@@ -417,19 +417,6 @@ pub(crate) enum ArgPosIter {
     One(Value),
     Two([Value; 2]),
     Vec(IntoIter<Value>),
-}
-
-/// Borrow a positional prefix and optional tail with CPython's `PyArg_UnpackTuple`
-/// diagnostics. The caller's pattern declares both counts, for example
-/// `let ([object, name], [default]) = unpack("getattr", args.as_slice())?;`.
-pub(crate) fn unpack<'a, const REQUIRED: usize, const OPTIONAL: usize>(
-    name: &str,
-    values: &'a [Value],
-) -> RunResult<(&'a [Value; REQUIRED], [Option<&'a Value>; OPTIONAL])> {
-    let given = values.len();
-    Arity::check(REQUIRED..=REQUIRED + OPTIONAL, given).map_err(|arity| arity.expected(name, given))?;
-    let (required, rest) = values.split_first_chunk().expect("required count checked");
-    Ok((required, array::from_fn(|i| rest.get(i))))
 }
 
 impl ArgPosIter {

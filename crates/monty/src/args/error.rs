@@ -1,7 +1,7 @@
 //! CPython wording for native argument errors. The binder decides which
 //! check fails first, including when a leftover keyword can be reported.
 
-use std::fmt;
+use std::{fmt, ops::RangeInclusive};
 
 use super::{ArgRange, ErrorFamily, ParamKind, ParamSpec};
 use crate::exception_private::{Arity, ExcType, ExcTypeExt, RunError};
@@ -18,18 +18,31 @@ impl Arity {
         }
     }
 
-    /// Both tuple parsers collapse a fixed range to an exact count.
     pub(super) fn check(range: impl Into<ArgRange>, given: usize) -> Result<(), Self> {
         let ArgRange(range) = range.into();
-        let (min, max) = range.into_inner();
-        if (min..=max).contains(&given) {
+        if range.contains(&given) {
             Ok(())
-        } else if min == max {
-            Err(Self::Exactly(min))
-        } else if given < min {
-            Err(Self::AtLeast(min))
         } else {
-            Err(Self::AtMost(max))
+            Err(Self::mismatch(range, given))
+        }
+    }
+
+    /// Report a count already rejected by a positional slice pattern.
+    #[cold]
+    pub(crate) fn expected_range(name: &str, range: RangeInclusive<usize>, given: usize) -> RunError {
+        Self::mismatch(range, given).expected(name, given)
+    }
+
+    /// Both tuple parsers collapse a fixed range to an exact count.
+    fn mismatch(range: RangeInclusive<usize>, given: usize) -> Self {
+        debug_assert!(!range.contains(&given));
+        let (min, max) = range.into_inner();
+        if min == max {
+            Self::Exactly(min)
+        } else if given < min {
+            Self::AtLeast(min)
+        } else {
+            Self::AtMost(max)
         }
     }
 }

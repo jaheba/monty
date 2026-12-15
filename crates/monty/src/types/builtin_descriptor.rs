@@ -6,11 +6,11 @@ use smallvec::smallvec;
 
 use super::{BoundMethod, LazyHeapSet, PyTrait, Type, bind_method, str::PyStr};
 use crate::{
-    args::{ArgValues, FromArgs, unpack},
+    args::{ArgValues, FromArgs},
     builtins::type_of_ref,
     bytecode::{CallResult, RunReentryGuard, VM},
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    exception_private::{Arity, ExcType, ExcTypeExt, RunError, RunResult},
     function,
     hash::{HashValue, identity_hash},
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
@@ -329,10 +329,8 @@ impl DescriptorMethod {
         }
         let given = args.len() - 1;
         match (self, args.as_slice()) {
-            (Self::Get, [_, rest @ ..]) => {
-                let ([instance], [owner]) = unpack("__get__", rest)?;
-                protocol_get(*id, instance, owner, vm)
-            }
+            (Self::Get, [_, instance, owner]) => protocol_get(*id, instance, Some(owner), vm),
+            (Self::Get, [_, instance]) => protocol_get(*id, instance, None, vm),
             (Self::Set, [_, object, value]) => mutate(*id, object, Some(value.clone_with_heap(vm.heap)), vm),
             (Self::Delete, [_, object]) => mutate(*id, object, None, vm),
             (Self::SetName, [_, _, name]) => {
@@ -340,6 +338,7 @@ impl DescriptorMethod {
                 Ok(CallResult::Value(Value::None))
             }
             _ => Err(match self {
+                Self::Get => Arity::expected_range("__get__", 1..=2, given),
                 Self::Set => ExcType::type_error_arg_count("__set__", 2, given),
                 Self::Delete => ExcType::type_error(format!("expected 1 argument, got {given}")),
                 Self::SetName => ExcType::type_error_too_many_positional_range("__set_name__", 2, 2, given, 0),

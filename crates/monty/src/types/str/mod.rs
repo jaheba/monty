@@ -23,11 +23,11 @@ use super::{
     unicode_type_data::TypeRecord,
 };
 use crate::{
-    args::{ArgValues, FromArgs, FromValue, FromValueFail, StrArg, unpack},
+    args::{ArgValues, FromArgs, FromValue, FromValueFail, StrArg},
     bytecode::{CallResult, VM},
     codecs::Codec,
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, checked_type_error},
+    exception_private::{Arity, ExcType, ExcTypeExt, RunError, RunResult, checked_type_error},
     hash::{HashValue, hash_python_str},
     heap::{DropGuard, DropWithContext, Heap, HeapObjectRead, HeapReader},
     identity::Identity,
@@ -1711,8 +1711,11 @@ fn str_starts_ends_with<'h>(
 ) -> RunResult<Value> {
     let pos = args.into_pos_only(method, vm.heap)?;
     defer_drop!(pos, vm);
-    let ([affix], [start, end]) = unpack(method, pos.as_slice())?;
-    let Some((start, end)) = string_search_range(s, [start, end], vm)? else {
+    let (affix, rest) = match pos.as_slice() {
+        [affix, rest @ ..] if rest.len() <= 2 => (affix, rest),
+        _ => return Err(Arity::expected_range(method, 1..=3, pos.len())),
+    };
+    let Some((start, end)) = string_search_range(s, rest, vm)? else {
         // `start` past `end` matches nothing, but each affix is still type-checked
         return Ok(Value::Bool(affix_matches(affix, "", method, |_, _| false, vm)?));
     };
@@ -1782,20 +1785,24 @@ fn parse_search_args<'h>(
 ) -> RunResult<(String, SearchRange)> {
     let pos = args.into_pos_only(method, vm.heap)?;
     defer_drop!(pos, vm);
-    let ([sub_value], [start, end]) = unpack(method, pos.as_slice())?;
-    let sub = extract_string_arg(sub_value, vm)?;
-    let range = string_search_range(s, [start, end], vm)?;
-    Ok((sub, range))
+    match pos.as_slice() {
+        [sub_value, bounds @ ..] if bounds.len() <= 2 => {
+            let sub = extract_string_arg(sub_value, vm)?;
+            let range = string_search_range(s, bounds, vm)?;
+            Ok((sub, range))
+        }
+        _ => Err(Arity::expected_range(method, 1..=3, pos.len())),
+    }
 }
 
 /// Normalizes explicit character bounds; entirely omitted/`None` bounds return `(0, usize::MAX)`.
 /// Offset conversion treats that sentinel as the original UTF-8 without counting characters.
-fn string_search_range<'h>(s: &PyStr<'h>, bounds: [Option<&Value>; 2], vm: &mut VM<'h>) -> RunResult<SearchRange> {
-    if bounds.iter().flatten().all(|bound| matches!(bound, Value::None)) {
+fn string_search_range<'h>(s: &PyStr<'h>, bounds: &[Value], vm: &mut VM<'h>) -> RunResult<SearchRange> {
+    if bounds.iter().all(|bound| matches!(bound, Value::None)) {
         return Ok(Some((0, usize::MAX)));
     }
     let length = s.checked_char_len(vm)?;
-    search_range(bounds[0], bounds[1], length, vm)
+    search_range(bounds.first(), bounds.get(1), length, vm)
 }
 
 /// Extracts a string from a Value, returning an error if not a string.
@@ -2039,16 +2046,31 @@ fn parse_justify_args(method: &str, args: ArgValues, vm: &mut VM<'_>) -> RunResu
     let pos = args.into_pos_only(method, vm.heap)?;
     defer_drop!(pos, vm);
 
-    let ([width], [fill]) = unpack(method, pos.as_slice())?;
-    let width = usize::try_from(extract_int_arg(width, vm)?.max(0)).unwrap_or(usize::MAX);
-    let Some(fill) = fill else {
-        return Ok((width, ' '));
-    };
-    let fill_str = extract_string_arg(fill, vm)?;
-    if bytecount::num_chars(fill_str.as_bytes()) != 1 {
-        return Err(ExcType::type_error_fillchar_must_be_single_char());
+    match pos.as_slice() {
+        [width_value] => {
+            let w = extract_int_arg(width_value, vm)?;
+            let width = if w < 0 {
+                0
+            } else {
+                usize::try_from(w).unwrap_or(usize::MAX)
+            };
+            Ok((width, ' '))
+        }
+        [width_value, fillchar_value] => {
+            let w = extract_int_arg(width_value, vm)?;
+            let width = if w < 0 {
+                0
+            } else {
+                usize::try_from(w).unwrap_or(usize::MAX)
+            };
+            let fill_str = extract_string_arg(fillchar_value, vm)?;
+            if bytecount::num_chars(fill_str.as_bytes()) != 1 {
+                return Err(ExcType::type_error_fillchar_must_be_single_char());
+            }
+            Ok((width, fill_str.chars().next().unwrap()))
+        }
+        _ => Err(Arity::expected_range(method, 1..=2, pos.len())),
     }
-    Ok((width, fill_str.chars().next().unwrap()))
 }
 
 /// Argument shape for `str.expandtabs(tabsize=8)`. `tabsize` is `Option<Value>`

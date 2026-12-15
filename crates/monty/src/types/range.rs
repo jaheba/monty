@@ -13,10 +13,10 @@ use monty_macros::pyattrs;
 use num_integer::div_ceil;
 
 use crate::{
-    args::{ArgValues, unpack},
+    args::ArgValues,
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunResult},
+    exception_private::{Arity, ExcType, ExcTypeExt, RunResult},
     hash::HashValue,
     heap::{Heap, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
@@ -62,6 +62,12 @@ impl Range {
             stop,
             step: 1,
         }
+    }
+
+    /// Creates a range from start and stop (step=1).
+    #[must_use]
+    fn from_start_stop(start: i64, stop: i64) -> Self {
+        Self { start, stop, step: 1 }
     }
 
     /// Returns the length of the range (number of elements it will yield).
@@ -117,17 +123,28 @@ impl Range {
         let pos_args = args.into_pos_only("range", vm.heap)?;
         defer_drop!(pos_args, vm);
 
-        let ([first], [second, third]) = unpack("range", pos_args.as_slice())?;
-        let first = first.as_int(vm)?;
-        let (start, stop) = match second {
-            Some(stop) => (first, stop.as_int(vm)?),
-            None => (0, first),
+        let range = match pos_args.as_slice() {
+            [first_arg] => {
+                let stop = first_arg.as_int(vm)?;
+                Self::from_stop(stop)
+            }
+            [first_arg, second_arg] => {
+                let start = first_arg.as_int(vm)?;
+                let stop = second_arg.as_int(vm)?;
+                Self::from_start_stop(start, stop)
+            }
+            [first_arg, second_arg, third_arg] => {
+                let start = first_arg.as_int(vm)?;
+                let stop = second_arg.as_int(vm)?;
+                let step = third_arg.as_int(vm)?;
+                if step == 0 {
+                    return Err(ExcType::value_error_range_step_zero());
+                }
+                Self::new(start, stop, step)
+            }
+            _ => return Err(Arity::expected_range("range", 1..=3, pos_args.len())),
         };
-        let step = third.map(|value| value.as_int(vm)).transpose()?.unwrap_or(1);
-        if step == 0 {
-            return Err(ExcType::value_error_range_step_zero());
-        }
-        let range = Self::new(start, stop, step);
+
         Ok(Value::allocate(range, vm.heap))
     }
 

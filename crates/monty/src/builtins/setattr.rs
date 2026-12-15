@@ -3,10 +3,10 @@
 use monty_types::ExcType;
 
 use crate::{
-    args::{ArgValues, unpack},
+    args::ArgValues,
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{RunResult, SimpleException},
+    exception_private::{ExcTypeExt, RunResult, SimpleException},
     types::{descriptor, str::PyStr},
 };
 
@@ -24,7 +24,11 @@ pub fn builtin_setattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult
     let positional = args.into_pos_only("setattr", vm.heap)?;
     defer_drop!(positional, vm);
 
-    let ([object, name, value], []) = unpack("setattr", positional.as_slice())?;
+    let (object, name, value) = match positional.as_slice() {
+        [object, name, value] => (object, name, value),
+        other => return Err(ExcType::type_error_arg_count("setattr", 3, other.len())),
+    };
+
     let Some(name) = PyStr::from_value(name, vm).map(|s| s.resolve_interned(vm)) else {
         return Err(SimpleException::new_msg(
             ExcType::TypeError,

@@ -14,10 +14,10 @@ use monty_macros::pyattrs;
 
 use super::LazyHeapSet;
 use crate::{
-    args::{ArgValues, FromArgs, unpack},
+    args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunResult},
+    exception_private::{Arity, ExcType, ExcTypeExt, RunResult},
     hash::HashValue,
     heap::{DropGuard, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
@@ -63,14 +63,23 @@ impl Slice {
         let pos_args = args.into_pos_only("slice", vm.heap)?;
         defer_drop!(pos_args, vm);
 
-        let ([first], [second, third]) = unpack("slice", pos_args.as_slice())?;
-        let first = value_to_option_i64(first, vm)?;
-        let slice = if let Some(second) = second {
-            let stop = value_to_option_i64(second, vm)?;
-            let step = third.map(|arg| value_to_option_i64(arg, vm)).transpose()?.flatten();
-            Self::new(first, stop, step)
-        } else {
-            Self::new(None, first, None)
+        let slice = match pos_args.as_slice() {
+            [first_arg] => {
+                let stop = value_to_option_i64(first_arg, vm)?;
+                Self::new(None, stop, None)
+            }
+            [first_arg, second_arg] => {
+                let start = value_to_option_i64(first_arg, vm)?;
+                let stop = value_to_option_i64(second_arg, vm)?;
+                Self::new(start, stop, None)
+            }
+            [first_arg, second_arg, third_arg] => {
+                let start = value_to_option_i64(first_arg, vm)?;
+                let stop = value_to_option_i64(second_arg, vm)?;
+                let step = value_to_option_i64(third_arg, vm)?;
+                Self::new(start, stop, step)
+            }
+            _ => return Err(Arity::expected_range("slice", 1..=3, pos_args.len())),
         };
 
         Ok(Value::allocate(slice, vm.heap))

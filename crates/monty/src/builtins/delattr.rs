@@ -1,7 +1,7 @@
 //! Attribute deletion, including suspendable descriptor deleters.
 
 use crate::{
-    args::{ArgValues, unpack},
+    args::ArgValues,
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
@@ -15,7 +15,9 @@ use crate::{
 pub(crate) fn builtin_delattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let args = args.into_pos_only("delattr", vm.heap)?;
     defer_drop!(args, vm);
-    let ([object, name], []) = unpack("delattr", args.as_slice())?;
+    let [object, name] = args.as_slice() else {
+        return Err(ExcType::type_error_arg_count("delattr", 2, args.len()));
+    };
     let Some(attr) = PyStr::from_value(name, vm).map(|s| s.resolve_interned(vm)) else {
         return Err(ExcType::type_error(format!(
             "attribute name must be string, not '{}'",
