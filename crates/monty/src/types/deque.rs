@@ -8,7 +8,7 @@ use crate::{
     builtins::Builtins,
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    exception_private::{Arity, ExcType, ExcTypeExt, RunError, RunResult},
     frozen::FrozenFunction,
     heap::{
         DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadMut,
@@ -200,7 +200,7 @@ impl Deque {
         {
             let given = args.count();
             args.drop_with(vm);
-            return Err(ExcType::type_error_deque_too_many_args(given));
+            return Err(Arity::AtMost(2).takes("deque", given));
         }
 
         let DequeArgs { iterable, maxlen } = DequeArgs::from_args(args, vm)?;

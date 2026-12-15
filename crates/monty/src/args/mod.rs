@@ -1,5 +1,6 @@
 mod bind_native;
 mod bind_python;
+mod error;
 mod from_value;
 
 use std::{mem, slice, vec::IntoIter};
@@ -16,7 +17,7 @@ use monty_types::{
 
 use crate::{
     bytecode::VM,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    exception_private::{Arity, ExcType, ExcTypeExt, RunError, RunResult},
     expressions::{ExprLoc, Identifier},
     heap::{ContainsHeap, DropWithContext, Heap, HeapReader},
     intern::{Interns, StringId},
@@ -143,9 +144,9 @@ impl ArgValues {
                 let count = other.count();
                 other.drop_with(heap);
                 if count == 0 {
-                    Err(ExcType::type_error_at_least(name, 1, count))
+                    Err(Arity::AtLeast(1).expected(name, count))
                 } else {
-                    Err(ExcType::type_error_at_most(name, 2, count))
+                    Err(Arity::AtMost(2).expected(name, count))
                 }
             }
         }
@@ -161,7 +162,7 @@ impl ArgValues {
             other => {
                 let count = other.count();
                 other.drop_with(heap);
-                Err(ExcType::type_error_at_most(name, 1, count))
+                Err(Arity::AtMost(1).expected(name, count))
             }
         }
     }

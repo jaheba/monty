@@ -3,7 +3,7 @@
 use crate::{
     args::ArgValues,
     bytecode::VM,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    exception_private::{Arity, RunError, RunResult},
     heap::{DropGuard, DropWithContext, HeapReader},
     resource_checks::check_estimated_size,
     sorting::parse_and_sort,
@@ -42,7 +42,7 @@ pub fn builtin_sorted(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     if pos_count != 1 {
         pos_iter.drop_with(vm);
         kwargs.drop_with(vm);
-        return Err(ExcType::type_error_expected_exact("sorted", 1, pos_count));
+        return Err(Arity::Exactly(1).expected("sorted", pos_count));
     }
     let iterable = pos_iter.next().expect("checked pos_count == 1");
 

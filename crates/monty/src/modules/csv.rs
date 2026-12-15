@@ -16,7 +16,7 @@ use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunResult},
+    exception_private::{Arity, ExcType, ExcTypeExt, RunResult},
     heap::{DropGuard, DropWithContext},
     intern::StaticStrings,
     modules::ModuleFunctions,
@@ -152,8 +152,8 @@ fn load_then_call(
 /// Hands `args` back on success and releases them on failure.
 fn check_positional_shape(name: &str, args: ArgValues, vm: &mut VM<'_>) -> RunResult<ArgValues> {
     let error = match args.count() {
-        0 => ExcType::type_error_at_least(name, 1, 0),
-        n if n > 2 => ExcType::type_error_at_most(name, 2, n),
+        0 => Arity::AtLeast(1).expected(name, 0),
+        n if n > 2 => Arity::AtMost(2).expected(name, n),
         _ => return Ok(args),
     };
     args.drop_with(vm);

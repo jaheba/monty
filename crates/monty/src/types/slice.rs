@@ -17,7 +17,7 @@ use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunResult},
+    exception_private::{Arity, ExcType, ExcTypeExt, RunResult},
     hash::HashValue,
     heap::{DropGuard, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
@@ -64,7 +64,7 @@ impl Slice {
         defer_drop!(pos_args, vm);
 
         let slice = match pos_args.as_slice() {
-            [] => return Err(ExcType::type_error_at_least("slice", 1, 0)),
+            [] => return Err(Arity::AtLeast(1).expected("slice", 0)),
             [first_arg] => {
                 let stop = value_to_option_i64(first_arg, vm)?;
                 Self::new(None, stop, None)
@@ -80,7 +80,7 @@ impl Slice {
                 let step = value_to_option_i64(third_arg, vm)?;
                 Self::new(start, stop, step)
             }
-            _ => return Err(ExcType::type_error_at_most("slice", 3, pos_args.len())),
+            _ => return Err(Arity::AtMost(3).expected("slice", pos_args.len())),
         };
 
         Ok(Value::allocate(slice, vm.heap))

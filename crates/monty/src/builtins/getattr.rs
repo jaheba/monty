@@ -6,7 +6,7 @@ use crate::{
     args::ArgValues,
     bytecode::{CallResult, PendingLookupEffect, VM},
     defer_drop,
-    exception_private::{ExcTypeExt, RunError, RunResult, SimpleException},
+    exception_private::{Arity, ExcTypeExt, RunError, RunResult, SimpleException},
     frozen::FrozenFunction,
     heap::DropWithContext,
     types::{
@@ -42,10 +42,10 @@ pub fn builtin_getattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult
     defer_drop!(positional, vm);
 
     let (object, name, default) = match positional.as_slice() {
-        too_few @ ([] | [_]) => return Err(ExcType::type_error_at_least("getattr", 2, too_few.len())),
+        too_few @ ([] | [_]) => return Err(Arity::AtLeast(2).expected("getattr", too_few.len())),
         [object, name] => (object, name, None),
         [object, name, default] => (object, name, Some(default)),
-        too_many => return Err(ExcType::type_error_at_most("getattr", 3, too_many.len())),
+        too_many => return Err(Arity::AtMost(3).expected("getattr", too_many.len())),
     };
 
     let Some(attr) = PyStr::from_value(name, vm).map(|s| s.resolve_interned(vm)) else {

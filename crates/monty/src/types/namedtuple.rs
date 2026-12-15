@@ -35,7 +35,7 @@ use crate::{
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     defer_drop, defer_drop_mut,
     dump_upgrade::names::StoredNames,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    exception_private::{Arity, ExcType, ExcTypeExt, RunError, RunResult},
     hash::{HashValue, identity_hash},
     heap::{
         DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput,
@@ -706,7 +706,7 @@ impl<'h> HeapRead<'h, NamedTuple> {
 
         let len = self.get(vm.heap).len();
         let (value, start, end) = match pos_args.as_slice() {
-            [] => return Err(ExcType::type_error_at_least("tuple.index", 1, 0)),
+            [] => return Err(Arity::AtLeast(1).expected("tuple.index", 0)),
             [value] => (value, 0, len),
             [value, start_arg] => {
                 let start = normalize_sequence_index(value_to_i64_bound(start_arg, vm)?, len);
@@ -717,7 +717,7 @@ impl<'h> HeapRead<'h, NamedTuple> {
                 let end = normalize_sequence_index(value_to_i64_bound(end_arg, vm)?, len).max(start);
                 (value, start, end)
             }
-            other => return Err(ExcType::type_error_at_most("tuple.index", 3, other.len())),
+            other => return Err(Arity::AtMost(3).expected("tuple.index", other.len())),
         };
 
         let iter = self.iter(vm)?;

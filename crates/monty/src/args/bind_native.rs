@@ -120,6 +120,8 @@ fn bind_slow<const N: usize>(
     let n_pos = state.pos.len();
     let n_kw = state.kwargs.len();
 
+    let is_def = matches!(spec.family, ErrorFamily::Def);
+
     // Family pre-checks. Order matches CPython: `PyArg_UnpackTuple` callers
     // reject keywords wholesale (`_PyArg_NoKeywords` / the `METH_FASTCALL`
     // dispatch) before any arity check, then check the positional range;
@@ -132,29 +134,16 @@ fn bind_slow<const N: usize>(
             let name = spec.kwarg_error_name.unwrap_or(spec.func_name);
             return Err(ExcType::type_error_no_kwargs(name));
         }
-        if let Some(err) = unpack_arity_error(spec, n_pos) {
-            return Err(err);
+        if !(spec.n_required_positional..=spec.n_positional).contains(&n_pos) {
+            return Err(spec.positional_error(n_pos, n_kw));
         }
     }
-    // `tp_vectorcall` fast paths (`int`, `str`) check positional arity with
-    // `_PyArg_CheckPositional` before reaching the clinic parser, so kwarg-free
-    // overflow gets the un-parenthesised wording; with kwargs present the
-    // `at_most_total` check below fires with the clinic wording instead.
+    // Vectorcall checks positional overflow before the total count.
     if spec.vectorcall && n_kw == 0 && n_pos > spec.n_positional {
-        return Err(ExcType::type_error_at_most(spec.func_name, spec.n_positional, n_pos));
+        return Err(spec.positional_error(n_pos, n_kw));
     }
     if spec.at_most_total && n_pos + n_kw > spec.params.len() {
-        return Err(total_overflow_error(spec, n_pos, n_kw));
-    }
-    if spec.uses_c_method_arity() && n_pos < spec.n_required_pos_only {
-        // The exact form outranks "at least" when every positional slot is
-        // required, even though these are positional-only — CPython counts
-        // the slots, not how they may be passed.
-        return Err(if spec.uses_exact_positional_arity() {
-            ExcType::type_error_named_positional(spec.func_name, spec.n_positional, n_pos, true)
-        } else {
-            ExcType::type_error_at_least_positional(spec.func_name, spec.n_required_pos_only, n_pos)
-        });
+        return Err(spec.total_error(n_pos, n_kw));
     }
 
     // Positional overflow: every C parser checks arity before touching kwargs,
@@ -162,8 +151,8 @@ fn bind_slow<const N: usize>(
     // unexpected-kwarg and multiple-values errors beat too-many-positional —
     // so for `Def` the check is deferred to after the kwarg loop below.
     let positional_overflow = n_pos > spec.n_positional && !spec.varargs;
-    if positional_overflow && !matches!(spec.family, ErrorFamily::Def) {
-        return Err(positional_overflow_error(spec, n_pos, n_kw));
+    if !is_def && (n_pos < spec.n_required_pos_only || positional_overflow) {
+        return Err(spec.positional_error(n_pos, n_kw));
     }
     for slot in bound.slots.iter_mut().take(n_pos.min(spec.n_positional)) {
         *slot = state.pos.next();
@@ -174,7 +163,6 @@ fn bind_slow<const N: usize>(
         bound.varargs.extend(state.pos.by_ref());
     }
 
-    let is_def = matches!(spec.family, ErrorFamily::Def);
     while let Some((key, value)) = state.kwargs.next() {
         let matched = {
             let Some(key_str) = PyStr::from_value(&key, vm) else {
@@ -195,19 +183,14 @@ fn bind_slow<const N: usize>(
                 key.drop_with(vm);
                 if bound.slots[idx].is_some() {
                     value.drop_with(vm);
-                    match duplicate_error(spec, idx, param) {
-                        DuplicateOutcome::Raise(err) => return Err(err),
-                        // C families treat a kwarg naming an already-positional
-                        // param as a *leftover*, reported by the final sweep
-                        // (`finish`) — every missing/conversion error beats it,
-                        // and among several conflicts CPython reports the
-                        // earliest parameter (verified against 3.14).
-                        DuplicateOutcome::Defer(err) => {
-                            let deferred = bound.deferred_mut();
-                            if deferred.conflict.as_ref().is_none_or(|(ci, _)| idx < *ci) {
-                                deferred.conflict = Some((idx, err));
-                            }
-                        }
+                    if !spec.family.defers_leftovers() || param.kind == ParamKind::KwOnly {
+                        return Err(spec.duplicate_error(idx));
+                    }
+                    // A conflict beats any unknown keyword. Among conflicts the
+                    // earliest parameter wins, regardless of keyword order.
+                    match bound.deferred.as_deref_mut() {
+                        Some(Leftover::Conflict(first)) => *first = (*first).min(idx),
+                        _ => bound.deferred = Some(Box::new(Leftover::Conflict(idx))),
                     }
                 } else {
                     bound.slots[idx] = Some(value);
@@ -217,16 +200,10 @@ fn bind_slow<const N: usize>(
                 // Transfer the validated string identity, including runtime-built keys.
                 bound.varkwargs.push((key, value));
             }
-            None if spec.family.defers_unknown_kwarg() => {
-                // C families raise unknown-kwarg *last* (after every missing,
-                // conversion, and conflict error); stash the first for `finish`.
-                if bound.deferred.as_ref().is_none_or(|d| d.unknown.is_none()) {
-                    let key_str = key.as_str(vm).expect("keyword validated above");
-                    let err = match spec.family {
-                        ErrorFamily::C { .. } => ExcType::type_error_c_unexpected_keyword(key_str),
-                        _ => ExcType::type_error_unexpected_keyword(spec.func_name, key_str),
-                    };
-                    bound.deferred_mut().unknown = Some(err);
+            None if spec.family.defers_leftovers() => {
+                if bound.deferred.is_none() {
+                    let name = key.as_str(vm).expect("keyword validated above");
+                    bound.deferred = Some(Box::new(Leftover::Unknown(spec.unexpected_keyword(name))));
                 }
                 (key, value).drop_with(vm);
             }
@@ -245,8 +222,7 @@ fn bind_slow<const N: usize>(
                         return Err(err);
                     }
                 }
-                let err_name = spec.kwarg_error_name.unwrap_or(spec.func_name);
-                return Err(ExcType::type_error_unexpected_keyword(err_name, name));
+                return Err(spec.unexpected_keyword(name));
             }
         }
     }
@@ -271,7 +247,7 @@ fn bind_slow<const N: usize>(
     // CPython's `def` binding and `_PyArg_UnpackKeywords`. The C families skip
     // this: their missing errors surface per-parameter from `Bound::require`,
     // interleaved with conversion, matching `vgetargskeywords`.
-    if spec.family.aggregates_missing() {
+    if !spec.family.defers_leftovers() {
         let missing = missing_names(spec, &bound.slots, 0, spec.n_positional);
         if !missing.is_empty() {
             return Err(ExcType::type_error_missing_positional_with_names(
@@ -327,26 +303,6 @@ pub(crate) struct ParamSpec {
     /// Override for the function name in the unknown-kwarg error only
     /// (`json.dumps` reports `JSONEncoder.__init__`).
     pub kwarg_error_name: Option<&'static str>,
-}
-
-impl ParamSpec {
-    /// True when required positional-only params switch the arity wording to
-    /// CPython's C-method form (`{name}() takes at least/most N positional
-    /// arguments (M given)`). `def` keeps pure-Python wording even for
-    /// required pos-only params (e.g. `json.loads(s, /)`); `unpack` has its
-    /// own range pre-check.
-    fn uses_c_method_arity(&self) -> bool {
-        self.n_required_pos_only > 0 && !matches!(self.family, ErrorFamily::Def | ErrorFamily::Unpack)
-    }
-
-    /// True when `_PyArg_UnpackKeywords` words arity as `takes exactly N
-    /// positional argument(s)`: a named C parser whose positional slots are
-    /// every one required and followed by keyword-only params
-    /// (`binascii.b2a_base64`, `os.stat`).
-    fn uses_exact_positional_arity(&self) -> bool {
-        matches!(self.family, ErrorFamily::CNamed { positional_pivot: true })
-            && self.n_required_positional == self.n_positional
-    }
 }
 
 /// One named parameter slot of a [`ParamSpec`].
@@ -420,15 +376,9 @@ pub(crate) enum ErrorFamily {
 }
 
 impl ErrorFamily {
-    /// C families raise unknown-kwarg after every missing/conversion error.
-    fn defers_unknown_kwarg(self) -> bool {
+    /// C parsers interleave missing checks and conversion, then report leftovers.
+    fn defers_leftovers(self) -> bool {
         matches!(self, Self::C { .. } | Self::CNamed { .. })
-    }
-
-    /// Non-C families aggregate all missing required names into one error at
-    /// the end of [`bind`]; C families report per-param via [`Bound::require`].
-    fn aggregates_missing(self) -> bool {
-        !matches!(self, Self::C { .. } | Self::CNamed { .. })
     }
 }
 
@@ -444,22 +394,15 @@ pub(crate) struct Bound<'s, const N: usize> {
     slots: [Option<Value>; N],
     varargs: Vec<Value>,
     varkwargs: Vec<(Value, Value)>,
-    /// C families only: leftover-kwarg errors raised by [`finish`](Self::finish).
-    /// Boxed because `RunError` is large and `Bound` is moved by value through
-    /// the generated code — the common no-leftover call pays one niche'd word.
-    deferred: Option<Box<DeferredLeftovers>>,
+    /// Keep the common case to one word and only retain the winning error.
+    deferred: Option<Box<Leftover>>,
 }
 
-/// C-family leftover kwargs recorded during [`bind`], reported by
-/// [`Bound::finish`] only after every missing/conversion error has had its
-/// chance — matching `vgetargskeywords`' final sweep, where a conflict
-/// (earliest parameter) beats an unknown kwarg.
-#[derive(Default)]
-struct DeferredLeftovers {
-    /// Earliest-param positional/keyword conflict.
-    conflict: Option<(usize, RunError)>,
-    /// First unknown kwarg (in call order).
-    unknown: Option<RunError>,
+/// C parsers report leftover keywords only after all conversions succeed.
+enum Leftover {
+    Conflict(usize),
+    // Format while the key is borrowed to avoid copying an arbitrary string.
+    Unknown(RunError),
 }
 
 impl<'s, const N: usize> Bound<'s, N> {
@@ -477,18 +420,13 @@ impl<'s, const N: usize> Bound<'s, N> {
         }
     }
 
-    /// The deferred-leftovers slot, allocated on first use (C families only).
-    fn deferred_mut(&mut self) -> &mut DeferredLeftovers {
-        self.deferred.get_or_insert_default()
-    }
-
     /// Take required param `i`, raising the family's missing-required error if
     /// absent. For the aggregating families the missing case is unreachable —
     /// [`bind`] already checked — so this only genuinely errors for `C`/`CNamed`.
     pub(crate) fn require(&mut self, i: usize) -> RunResult<Value> {
         match self.slots[i].take() {
             Some(v) => Ok(v),
-            None => Err(self.missing_error(i)),
+            None => Err(self.spec.missing_error(i)),
         }
     }
 
@@ -519,40 +457,12 @@ impl<'s, const N: usize> Bound<'s, N> {
     /// error beats a leftover). No-op for the other families, which raised
     /// immediately during [`bind`].
     pub(crate) fn finish(&mut self) -> RunResult<()> {
-        match self.deferred.take() {
-            None => Ok(()),
-            Some(deferred) => match *deferred {
-                DeferredLeftovers {
-                    conflict: Some((_, err)),
-                    ..
-                } => Err(err),
-                DeferredLeftovers { unknown: Some(err), .. } => Err(err),
-                DeferredLeftovers {
-                    conflict: None,
-                    unknown: None,
-                } => Ok(()),
-            },
-        }
-    }
-
-    /// Family-worded missing-required error for param `i`.
-    #[cold]
-    fn missing_error(&self, i: usize) -> RunError {
-        let param = &self.spec.params[i];
-        match self.spec.family {
-            ErrorFamily::C { .. } if i < self.spec.n_positional => {
-                ExcType::type_error_c_missing_required(param.name, i + 1)
-            }
-            ErrorFamily::CNamed { .. } if i < self.spec.n_positional => {
-                ExcType::type_error_c_missing_required_named(self.spec.func_name, param.name, i + 1)
-            }
-            ErrorFamily::C { .. } | ErrorFamily::CNamed { .. } => {
-                ExcType::type_error_missing_kwonly_with_names(self.spec.func_name, &[param.name])
-            }
-            // Aggregating families: bind() already raised; a required slot the
-            // macro asks for is guaranteed filled. Emit the matching wording
-            // anyway rather than panicking.
-            _ => ExcType::type_error_missing_positional_with_names(self.spec.func_name, &[param.name]),
+        let Some(leftover) = self.deferred.take() else {
+            return Ok(());
+        };
+        match *leftover {
+            Leftover::Conflict(i) => Err(self.spec.duplicate_error(i)),
+            Leftover::Unknown(err) => Err(err),
         }
     }
 }
@@ -593,136 +503,6 @@ fn find_param(spec: &ParamSpec, name: StaticStrings) -> Option<(usize, &Param)> 
         .iter()
         .enumerate()
         .find(|(_, param)| param.keyword_name == Some(name))
-}
-
-/// How a duplicate (slot already filled) kwarg should be reported.
-enum DuplicateOutcome {
-    /// Raise immediately during bind (`def`/clinic/unpack, and all keyword-only
-    /// duplicates — those can only arise from pathological `**` merges).
-    Raise(RunError),
-    /// C families: record as a leftover, raised by [`Bound::finish`].
-    Defer(RunError),
-}
-
-/// Build the family-worded duplicate/conflict error for param `idx`.
-/// `def` uses pure-Python binding's `got multiple values for argument`;
-/// clinic uses `_PyArg_UnpackKeywords`' immediate `argument for {name}()
-/// given by name and position` (verified against CPython 3.14 —
-/// `'a'.encode(42, encoding='x')` reports the conflict, not the bad type);
-/// the C families defer the same wording to the leftover sweep.
-#[cold]
-fn duplicate_error(spec: &ParamSpec, idx: usize, param: &Param) -> DuplicateOutcome {
-    if matches!(param.kind, ParamKind::KwOnly) {
-        return DuplicateOutcome::Raise(ExcType::type_error_multiple_values(spec.func_name, param.name));
-    }
-    let named_conflict =
-        || ExcType::type_error_positional_keyword_conflict(&format!("{}()", spec.func_name), param.name, idx + 1);
-    match spec.family {
-        ErrorFamily::C { .. } => DuplicateOutcome::Defer(ExcType::type_error_positional_keyword_conflict(
-            "function",
-            param.name,
-            idx + 1,
-        )),
-        ErrorFamily::CNamed { .. } => DuplicateOutcome::Defer(named_conflict()),
-        ErrorFamily::Clinic => DuplicateOutcome::Raise(named_conflict()),
-        // `Unpack`/`ParseTuple` accept no keywords, so they never get here.
-        ErrorFamily::Def | ErrorFamily::Unpack | ErrorFamily::ParseTuple => {
-            DuplicateOutcome::Raise(ExcType::type_error_duplicate_arg(spec.func_name, param.name))
-        }
-    }
-}
-
-/// `PyArg_UnpackTuple` range check: too few / too many positionals, with the
-/// `expected N` collapse when `min == max` (exactly CPython's behaviour).
-#[cold]
-fn unpack_arity_error(spec: &ParamSpec, n_pos: usize) -> Option<RunError> {
-    let (min, max) = (spec.n_required_positional, spec.n_positional);
-    let parse_tuple = matches!(spec.family, ErrorFamily::ParseTuple);
-    // Both parsers collapse a fixed arity to "exactly"; they differ only in wording.
-    if n_pos < min {
-        Some(match (parse_tuple, min == max) {
-            (true, true) => ExcType::type_error_method_exact(spec.func_name, min, n_pos),
-            (true, false) => ExcType::type_error_method_at_least(spec.func_name, min, n_pos),
-            (false, true) => ExcType::type_error_expected_exact(spec.func_name, min, n_pos),
-            (false, false) => ExcType::type_error_at_least(spec.func_name, min, n_pos),
-        })
-    } else if n_pos > max {
-        Some(match (parse_tuple, min == max) {
-            (true, true) => ExcType::type_error_method_exact(spec.func_name, max, n_pos),
-            (true, false) => ExcType::type_error_method_at_most(spec.func_name, max, n_pos, false),
-            (false, true) => ExcType::type_error_expected_exact(spec.func_name, max, n_pos),
-            (false, false) => ExcType::type_error_at_most(spec.func_name, max, n_pos),
-        })
-    } else {
-        None
-    }
-}
-
-/// `at_most_total` pre-count error: `PyArg_ParseTupleAndKeywords`' total-count
-/// wording for the C families, the parenthesised method form otherwise.
-///
-/// The named families pivot to `keyword argument` when the call passed no
-/// positionals — the only overflow site that can see `n_pos == 0`.
-#[cold]
-fn total_overflow_error(spec: &ParamSpec, n_pos: usize, n_kw: usize) -> RunError {
-    let total = n_pos + n_kw;
-    match spec.family {
-        ErrorFamily::C { .. } => ExcType::type_error_c_at_most(spec.params.len(), total),
-        // Clinic / CNamed (`def`/`unpack` reject the flag at derive time).
-        _ => ExcType::type_error_method_at_most(spec.func_name, spec.params.len(), total, n_pos == 0),
-    }
-}
-
-/// Too-many-positional error for the non-`def` families without `*args`,
-/// folding the kwarg count into the reported total (matching the C parsers'
-/// "(M given)" figure). `def` never reaches here — its overflow is deferred
-/// past the kwarg loop and worded inline in [`bind_slow`].
-#[cold]
-fn positional_overflow_error(spec: &ParamSpec, n_pos: usize, n_kw: usize) -> RunError {
-    let max = spec.n_positional;
-    match spec.family {
-        // Unreachable: `def` defers, and the positional-only pre-check already
-        // covered both directions. Match their wording anyway rather than panicking.
-        ErrorFamily::ParseTuple => ExcType::type_error_method_at_most(spec.func_name, max, n_pos, false),
-        ErrorFamily::Def | ErrorFamily::Unpack => ExcType::type_error_at_most(spec.func_name, max, n_pos),
-        // The exact form again outranks the generic C-method wording for
-        // required positional-only slots; the total-count fallback below still
-        // applies once the overflow exceeds every slot.
-        ErrorFamily::CNamed { positional_pivot: true }
-            if spec.uses_exact_positional_arity() && n_pos + n_kw <= spec.params.len() =>
-        {
-            ExcType::type_error_named_positional(spec.func_name, max, n_pos, true)
-        }
-        _ if spec.uses_c_method_arity() => ExcType::type_error_method_at_most(spec.func_name, max, n_pos + n_kw, false),
-        ErrorFamily::C {
-            positional_pivot: false,
-        } => ExcType::type_error_c_at_most(max, n_pos + n_kw),
-        // CPython pivots from "M positional arguments" back to "M_total
-        // arguments" once the overflow exceeds positional + kw-only slots.
-        ErrorFamily::C { positional_pivot: true } => {
-            ExcType::type_error_c_at_most_positional_or_total(max, spec.params.len(), n_pos + n_kw)
-        }
-        ErrorFamily::CNamed {
-            positional_pivot: false,
-        } => ExcType::type_error_method_at_most(spec.func_name, max, n_pos + n_kw, false),
-        // Same pivot as `C`, but named: `_PyArg_UnpackKeywords` says "exactly"
-        // when every positional param is required (`os.stat`), "at most" when
-        // some have defaults (`os.mkdir`), and falls back to the total-count
-        // wording once the overflow exceeds positional + kw-only slots. The
-        // positional wordings count only positionals in "(M given)"
-        // (`stat('.', 1, dir_fd=None)` reports 2, not 3); the total-count
-        // fallback counts everything — both verified against CPython 3.14.
-        ErrorFamily::CNamed { positional_pivot: true } => {
-            let total = n_pos + n_kw;
-            if total > spec.params.len() {
-                ExcType::type_error_method_at_most(spec.func_name, spec.params.len(), total, false)
-            } else {
-                let exact = spec.n_required_positional == spec.n_positional;
-                ExcType::type_error_named_positional(spec.func_name, max, n_pos, exact)
-            }
-        }
-        ErrorFamily::Clinic => ExcType::type_error_at_most(spec.func_name, max, n_pos + n_kw),
-    }
 }
 
 /// Collect the names of required-but-unfilled params in `start..end` (the

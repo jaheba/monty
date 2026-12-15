@@ -4,7 +4,7 @@ use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunResult},
+    exception_private::{Arity, ExcType, ExcTypeExt, RunResult},
     heap::{DropGuard, DropWithContext},
     types::{PyTrait, map_filter::MapFilter},
     value::Value,
@@ -18,7 +18,7 @@ pub fn builtin_map(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     };
     if keyword_count > 1 {
         args.drop_with(vm);
-        return Err(ExcType::type_error_method_at_most("map", 1, keyword_count, true));
+        return Err(Arity::AtMost(1).keyword("map", keyword_count));
     }
     let MapArgs { args, strict } = MapArgs::from_args(args, vm)?;
     let mut sources = DropGuard::new(args, vm);

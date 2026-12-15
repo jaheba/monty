@@ -4,7 +4,7 @@ use crate::{
     args::ArgValues,
     bytecode::VM,
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
+    exception_private::{Arity, ExcType, ExcTypeExt, RunResult, SimpleException},
     heap::{DropGuard, DropWithContext},
     types::{List, Tuple},
     value::Value,
@@ -91,7 +91,7 @@ fn extract_enumerate_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Value,
                 Err(ExcType::type_error_missing_required_no_pos("enumerate", "iterable"))
             } else {
                 // `n_pos > 0` in this arm, so never the all-keyword wording.
-                Err(ExcType::type_error_method_at_most("enumerate", 2, total, false))
+                Err(Arity::AtMost(2).takes("enumerate", total))
             }
         }
     }

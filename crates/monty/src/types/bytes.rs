@@ -78,7 +78,7 @@ use crate::{
     bytecode::{CallResult, VM},
     codecs::Codec,
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    exception_private::{Arity, ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     frozen::{FrozenFunction, FrozenFunctions},
     hash::{HashValue, hash_python_bytes},
     heap::{DropGuard, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReader, HeapView, heap_read_ref_as_field},
@@ -930,8 +930,8 @@ fn parse_bytes_prefix_suffix_args(
             let range = search_range(bounds.first(), bounds.get(1), len, vm)?;
             Ok((prefix, range))
         }
-        [] => Err(ExcType::type_error_at_least(method, 1, 0)),
-        _ => Err(ExcType::type_error_at_most(method, 3, pos.len())),
+        [] => Err(Arity::AtLeast(1).expected(method, 0)),
+        _ => Err(Arity::AtMost(3).expected(method, pos.len())),
     }
 }
 
@@ -1018,8 +1018,8 @@ fn parse_bytes_sub_args(
         [sub_value, bounds @ ..] if bounds.len() <= 2 => {
             (sub_value, search_range(bounds.first(), bounds.get(1), len, vm)?)
         }
-        [] => return Err(ExcType::type_error_at_least(method, 1, 0)),
-        _ => return Err(ExcType::type_error_at_most(method, 3, pos.len())),
+        [] => return Err(Arity::AtLeast(1).expected(method, 0)),
+        _ => return Err(Arity::AtMost(3).expected(method, pos.len())),
     };
     let sub = extract_bytes_only(sub_value, vm)?.to_owned();
     Ok((sub, range))
@@ -1687,8 +1687,8 @@ fn parse_bytes_justify_args(method: &str, args: ArgValues, vm: &mut VM<'_>) -> R
             let width = extract_justify_width(width_value, vm)?;
             Ok((width, extract_justify_fill(method, fillbyte_value, vm)?))
         }
-        [] => Err(ExcType::type_error_at_least(method, 1, 0)),
-        _ => Err(ExcType::type_error_at_most(method, 2, pos.len())),
+        [] => Err(Arity::AtLeast(1).expected(method, 0)),
+        _ => Err(Arity::AtMost(2).expected(method, pos.len())),
     }
 }
 

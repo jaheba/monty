@@ -25,7 +25,7 @@ use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunResult},
+    exception_private::{Arity, ExcType, ExcTypeExt, RunResult},
     expressions::CmpOperator,
     hash::{HashValue, hash_f64, hash_python_long_int, identity_hash},
     heap::{DropWithContext, HeapData, HeapId, HeapObjectRead},
@@ -1422,7 +1422,7 @@ pub(crate) fn call_context_method(
             let count = args.count();
             if count > 1 {
                 args.drop_with(vm);
-                return Err(ExcType::type_error_at_most("create_decimal", 1, count));
+                return Err(Arity::AtMost(1).expected("create_decimal", count));
             }
             let num = args.get_zero_one_arg("create_decimal", vm.heap)?;
             defer_drop!(num, vm);
@@ -1476,9 +1476,9 @@ fn exact_args<const N: usize>(args: ArgValues, name: &str, vm: &mut VM<'_>) -> R
     if count != N {
         args.drop_with(vm);
         return Err(if N == 1 && count > 1 {
-            ExcType::type_error_method_at_most(name, N, count, false)
+            Arity::AtMost(N).takes(name, count)
         } else {
-            ExcType::type_error_named_positional(name, N, count, true)
+            Arity::Exactly(N).positional(name, count)
         });
     }
     let values: Vec<Value> = args.into_pos_only(name, vm.heap)?.collect();

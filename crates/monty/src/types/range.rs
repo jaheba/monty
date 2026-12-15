@@ -16,7 +16,7 @@ use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunResult},
+    exception_private::{Arity, ExcType, ExcTypeExt, RunResult},
     hash::HashValue,
     heap::{Heap, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
@@ -124,7 +124,7 @@ impl Range {
         defer_drop!(pos_args, vm);
 
         let range = match pos_args.as_slice() {
-            [] => return Err(ExcType::type_error_at_least("range", 1, 0)),
+            [] => return Err(Arity::AtLeast(1).expected("range", 0)),
             [first_arg] => {
                 let stop = first_arg.as_int(vm)?;
                 Self::from_stop(stop)
@@ -143,7 +143,7 @@ impl Range {
                 }
                 Self::new(start, stop, step)
             }
-            _ => return Err(ExcType::type_error_at_most("range", 3, pos_args.len())),
+            _ => return Err(Arity::AtMost(3).expected("range", pos_args.len())),
         };
 
         Ok(Value::allocate(range, vm.heap))

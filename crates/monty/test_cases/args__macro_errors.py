@@ -457,7 +457,6 @@ except TypeError as e:
 # - 9 args: extras could fit fold → "8 positional arguments (9 given)"
 # - 10+   : no slot of any kind   → "9 arguments (N given)" (drops
 #                                    "positional", uses max_total = 9)
-# The pivot is implemented by `type_error_c_at_most_positional_or_total`.
 try:
     datetime.datetime(1, 2, 3, 4, 5, 6, 7, 8, 9)
     assert False, 'datetime 9 positional should raise'
@@ -655,11 +654,21 @@ except TypeError as e:
     assert str(e) == "date() missing required argument 'year' (pos 1)", f'c-missing-vs-kwarg-convert: {e}'
 
 # === C: leftover conflict beats leftover unknown kwarg (either order) ===
+for kwargs in [{'bogus': 6, 'year': 5}, {'year': 5, 'bogus': 6}]:
+    try:
+        datetime.datetime(2024, 1, 1, **kwargs)
+        assert False, 'datetime conflict + unknown should raise the conflict'
+    except TypeError as e:
+        assert str(e) == "argument for datetime() given by name ('year') and position (1)", (
+            f'c-conflict-vs-unknown: {e}'
+        )
+
+# === C: among unknown keywords the first in call order wins ===
 try:
-    datetime.datetime(2024, 1, 1, bogus=6, year=5)
-    assert False, 'datetime conflict + unknown should raise the conflict'
+    datetime.datetime(2024, 1, 1, bogus=6, other=7)
+    assert False, 'datetime should report the first unknown keyword'
 except TypeError as e:
-    assert str(e) == "argument for datetime() given by name ('year') and position (1)", f'c-conflict-vs-unknown: {e}'
+    assert e.args == ("datetime() got an unexpected keyword argument 'bogus'",)
 
 # === C: among several conflicts the earliest parameter is reported ===
 try:

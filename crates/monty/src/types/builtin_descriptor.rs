@@ -10,7 +10,7 @@ use crate::{
     builtins::type_of_ref,
     bytecode::{CallResult, RunReentryGuard, VM},
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    exception_private::{Arity, ExcType, ExcTypeExt, RunError, RunResult},
     function,
     hash::{HashValue, identity_hash},
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
@@ -338,8 +338,8 @@ impl DescriptorMethod {
                 Ok(CallResult::Value(Value::None))
             }
             _ => Err(match self {
-                Self::Get if given < 1 => ExcType::type_error_at_least("__get__", 1, given),
-                Self::Get => ExcType::type_error_at_most("__get__", 2, given),
+                Self::Get if given < 1 => Arity::AtLeast(1).expected("__get__", given),
+                Self::Get => Arity::AtMost(2).expected("__get__", given),
                 Self::Set => ExcType::type_error_arg_count("__set__", 2, given),
                 Self::Delete => ExcType::type_error(format!("expected 1 argument, got {given}")),
                 Self::SetName => ExcType::type_error_too_many_positional_range("__set_name__", 2, 2, given, 0),

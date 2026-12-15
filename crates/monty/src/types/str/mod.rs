@@ -27,7 +27,7 @@ use crate::{
     bytecode::{CallResult, VM},
     codecs::Codec,
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, checked_type_error},
+    exception_private::{Arity, ExcType, ExcTypeExt, RunError, RunResult, checked_type_error},
     hash::{HashValue, hash_python_str},
     heap::{DropGuard, DropWithContext, Heap, HeapObjectRead, HeapReader},
     identity::Identity,
@@ -1712,10 +1712,10 @@ fn str_starts_ends_with<'h>(
     let pos = args.into_pos_only(method, vm.heap)?;
     defer_drop!(pos, vm);
     let [affix, rest @ ..] = pos.as_slice() else {
-        return Err(ExcType::type_error_at_least(method, 1, 0));
+        return Err(Arity::AtLeast(1).expected(method, 0));
     };
     if rest.len() > 2 {
-        return Err(ExcType::type_error_at_most(method, 3, pos.len()));
+        return Err(Arity::AtMost(3).expected(method, pos.len()));
     }
     let Some((start, end)) = string_search_range(s, rest, vm)? else {
         // `start` past `end` matches nothing, but each affix is still type-checked
@@ -1793,8 +1793,8 @@ fn parse_search_args<'h>(
             let range = string_search_range(s, bounds, vm)?;
             Ok((sub, range))
         }
-        [] => Err(ExcType::type_error_at_least(method, 1, 0)),
-        _ => Err(ExcType::type_error_at_most(method, 3, pos.len())),
+        [] => Err(Arity::AtLeast(1).expected(method, 0)),
+        _ => Err(Arity::AtMost(3).expected(method, pos.len())),
     }
 }
 
@@ -2072,8 +2072,8 @@ fn parse_justify_args(method: &str, args: ArgValues, vm: &mut VM<'_>) -> RunResu
             }
             Ok((width, fill_str.chars().next().unwrap()))
         }
-        [] => Err(ExcType::type_error_at_least(method, 1, 0)),
-        _ => Err(ExcType::type_error_at_most(method, 2, pos.len())),
+        [] => Err(Arity::AtLeast(1).expected(method, 0)),
+        _ => Err(Arity::AtMost(2).expected(method, pos.len())),
     }
 }
 

@@ -40,6 +40,68 @@ pub(crate) fn checked_type_error<T>(vm: &VM<'_>, args: fmt::Arguments<'_>) -> Ru
     Err(SimpleException::new(ExcType::TypeError, Some(message.finish_raw()?)).into())
 }
 
+/// The argument count constraint violated by a native call.
+pub(crate) enum Arity {
+    Exactly(usize),
+    AtLeast(usize),
+    AtMost(usize),
+}
+
+impl Arity {
+    /// Qualifier, count and suffix. Only the `takes` form spells out "exactly".
+    fn parts(self, exact: &'static str) -> (&'static str, usize, &'static str) {
+        let (prefix, n) = match self {
+            Self::Exactly(n) => (exact, n),
+            Self::AtLeast(n) => ("at least ", n),
+            Self::AtMost(n) => ("at most ", n),
+        };
+        (prefix, n, if n == 1 { "" } else { "s" })
+    }
+
+    /// `PyArg_UnpackTuple` and `_PyArg_CheckPositional`.
+    #[cold]
+    pub(crate) fn expected(self, name: &str, given: usize) -> RunError {
+        let (prefix, n, plural) = self.parts("");
+        ExcType::type_error(format_args!(
+            "{name} expected {prefix}{n} argument{plural}, got {given}"
+        ))
+    }
+
+    /// `PyArg_ParseTuple` and named C parsers reporting a total count.
+    pub(crate) fn takes(self, name: &str, given: usize) -> RunError {
+        self.takes_kind(name, given, "")
+    }
+
+    /// Named C parsers qualify a total overflow when every argument was a keyword.
+    pub(crate) fn keyword(self, name: &str, given: usize) -> RunError {
+        self.takes_kind(name, given, "keyword ")
+    }
+
+    /// `_PyArg_UnpackKeywords` omits the given count for keyword-only signatures.
+    pub(crate) fn positional(self, name: &str, given: usize) -> RunError {
+        if matches!(self, Self::Exactly(0) | Self::AtMost(0)) {
+            return ExcType::type_error(format_args!("{name}() takes no positional arguments"));
+        }
+        self.takes_kind(name, given, "positional ")
+    }
+
+    #[cold]
+    fn takes_kind(self, name: &str, given: usize, kind: &str) -> RunError {
+        let (prefix, n, plural) = self.parts("exactly ");
+        ExcType::type_error(format_args!(
+            "{name}() takes {prefix}{n} {kind}argument{plural} ({given} given)"
+        ))
+    }
+}
+
+/// Both kinds of missing arguments use the same list and plural rules.
+fn missing_arguments_msg(name: &str, kind: &str, names: &[&str]) -> String {
+    let count = names.len();
+    let plural = if count == 1 { "" } else { "s" };
+    let names = format_param_names(names);
+    format!("{name}() missing {count} required {kind} argument{plural}: {names}")
+}
+
 /// Crate-internal error constructors on [`ExcType`].
 ///
 /// `ExcType` itself lives in `monty-types`; these constructors build
@@ -432,12 +494,7 @@ pub(crate) trait ExcTypeExt: Sized {
             )
             .into()
         } else {
-            // CPython: "insert expected 2 arguments, got 1"
-            SimpleException::new_msg(
-                ExcType::TypeError,
-                format!("{name} expected {expected} arguments, got {actual}"),
-            )
-            .into()
+            Arity::Exactly(expected).expected(name, actual)
         }
     }
 
@@ -454,45 +511,6 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(
             ExcType::TypeError,
             format!("{name}() takes no arguments ({actual} given)"),
-        )
-        .into()
-    }
-
-    /// Creates a TypeError for when a function receives fewer arguments than required.
-    ///
-    /// Matches CPython's format: `{name} expected at least {min} argument, got {actual}`
-    ///
-    /// # Arguments
-    /// * `name` - The function name (e.g., "get", "pop")
-    /// * `min` - Minimum number of required arguments
-    /// * `actual` - Number of arguments actually provided
-    #[must_use]
-    fn type_error_at_least(name: &str, min: usize, actual: usize) -> RunError {
-        // CPython: "get expected at least 1 argument, got 0"
-        let plural = if min == 1 { "" } else { "s" };
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("{name} expected at least {min} argument{plural}, got {actual}"),
-        )
-        .into()
-    }
-
-    /// Creates a TypeError for when a function receives more arguments than allowed.
-    ///
-    /// Matches CPython's `PyArg_UnpackTuple` format:
-    /// - `{name} expected at most {max} argument, got {actual}` (singular when max=1)
-    /// - `{name} expected at most {max} arguments, got {actual}` (plural otherwise)
-    ///
-    /// # Arguments
-    /// * `name` - The function name (e.g., "get", "pop")
-    /// * `max` - Maximum number of allowed arguments
-    /// * `actual` - Number of arguments actually provided
-    #[must_use]
-    fn type_error_at_most(name: &str, max: usize, actual: usize) -> RunError {
-        let plural = if max == 1 { "" } else { "s" };
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("{name} expected at most {max} argument{plural}, got {actual}"),
         )
         .into()
     }
@@ -525,77 +543,6 @@ pub(crate) trait ExcTypeExt: Sized {
         .into()
     }
 
-    /// Creates a TypeError for too many arguments to a method or named function.
-    ///
-    /// Matches CPython's format for method-style calls:
-    /// `{name}() takes at most {max} argument ({actual} given)` (singular when max=1)
-    /// `{name}() takes at most {max} arguments ({actual} given)` (plural otherwise)
-    ///
-    /// Both C parsers insert `keyword ` before `argument` when the call passed
-    /// no positionals at all (`nargs == 0` in `vgetargskeywords` /
-    /// `vgetargskeywordsfast_impl`), so pass `all_keyword` accordingly:
-    /// `fspath() takes at most 1 keyword argument (2 given)`.
-    ///
-    /// Use this instead of `type_error_at_most` for methods and type constructors that
-    /// CPython formats with parentheses, e.g. `now()`, `timezone()`, `expandtabs()`.
-    #[must_use]
-    fn type_error_method_at_most(name: &str, max: usize, actual: usize, all_keyword: bool) -> RunError {
-        let kind = if all_keyword { "keyword " } else { "" };
-        let plural = if max == 1 { "" } else { "s" };
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("{name}() takes at most {max} {kind}argument{plural} ({actual} given)"),
-        )
-        .into()
-    }
-
-    /// `PyArg_ParseTuple`'s wording for a fixed arity, which it uses whenever
-    /// min == max: `{name}() takes exactly {n} argument ({actual} given)`
-    /// (plural for `n != 1`; the digit, unlike `METH_O`'s `exactly one`).
-    #[must_use]
-    fn type_error_method_exact(name: &str, n: usize, actual: usize) -> RunError {
-        let plural = if n == 1 { "" } else { "s" };
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("{name}() takes exactly {n} argument{plural} ({actual} given)"),
-        )
-        .into()
-    }
-
-    /// Creates a TypeError for too few arguments to a `PyArg_ParseTuple` call:
-    /// `{name}() takes at least {min} argument(s) ({actual} given)`. Unlike
-    /// [`type_error_at_least_positional`] there is no `positional` qualifier —
-    /// these functions accept no keywords, so CPython never distinguishes.
-    #[must_use]
-    fn type_error_method_at_least(name: &str, min: usize, actual: usize) -> RunError {
-        let plural = if min == 1 { "" } else { "s" };
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("{name}() takes at least {min} argument{plural} ({actual} given)"),
-        )
-        .into()
-    }
-
-    /// Creates a TypeError for too few positional arguments to a method-style call.
-    ///
-    /// Matches CPython's format used by methods like `str.replace`:
-    /// `{name}() takes at least {min} positional argument ({actual} given)` (singular when min=1)
-    /// `{name}() takes at least {min} positional arguments ({actual} given)` (plural otherwise)
-    ///
-    /// Distinct from [`type_error_at_least`] which uses CPython's
-    /// `PyArg_UnpackTuple` wording (no parens, no "positional"). Emitted by
-    /// `FromArgs` for any struct with required positional-only fields,
-    /// matching CPython's C-method `_PyArg_UnpackKeywords` dispatch.
-    #[must_use]
-    fn type_error_at_least_positional(name: &str, min: usize, actual: usize) -> RunError {
-        let plural = if min == 1 { "" } else { "s" };
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("{name}() takes at least {min} positional argument{plural} ({actual} given)"),
-        )
-        .into()
-    }
-
     /// Creates the bespoke `map()` arity error that CPython hard-codes.
     ///
     /// CPython's `map()` uses a single fixed message regardless of whether
@@ -609,24 +556,6 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::TypeError, "map() must have at least two arguments.".to_owned()).into()
     }
 
-    /// Creates a TypeError for exact-arity functions reporting too many *or* too few.
-    ///
-    /// Matches CPython's `PyArg_UnpackTuple` wording for fixed-arity callables
-    /// (e.g. `sorted`):
-    /// `{name} expected {exact} argument, got {actual}` (singular when exact=1)
-    /// `{name} expected {exact} arguments, got {actual}` (plural otherwise)
-    ///
-    /// Use this for the macro's `expected_exact` attribute.
-    #[must_use]
-    fn type_error_expected_exact(name: &str, exact: usize, actual: usize) -> RunError {
-        let plural = if exact == 1 { "" } else { "s" };
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("{name} expected {exact} argument{plural}, got {actual}"),
-        )
-        .into()
-    }
-
     /// Creates a TypeError for missing positional arguments.
     ///
     /// Matches CPython's format: `{name}() missing {count} required positional argument(s): 'a' and 'b'`
@@ -635,40 +564,15 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::TypeError, Self::missing_positional_msg(name, missing_names)).into()
     }
 
-    /// Message body for [`type_error_missing_positional_with_names`], exposed
-    /// separately so `args/bind_python.rs` can attach a call position to the same
-    /// CPython-exact wording.
+    /// The Python binder also needs the bare message to attach a call position.
     #[must_use]
     fn missing_positional_msg(name: &str, missing_names: &[&str]) -> String {
-        let count = missing_names.len();
-        let names_str = format_param_names(missing_names);
-        if count == 1 {
-            format!("{name}() missing 1 required positional argument: {names_str}")
-        } else {
-            format!("{name}() missing {count} required positional arguments: {names_str}")
-        }
+        missing_arguments_msg(name, "positional", missing_names)
     }
 
-    /// Creates a TypeError for missing keyword-only arguments.
-    ///
-    /// Matches CPython's format: `{name}() missing {count} required keyword-only argument(s): 'a' and 'b'`
     #[must_use]
     fn type_error_missing_kwonly_with_names(name: &str, missing_names: &[&str]) -> RunError {
-        let count = missing_names.len();
-        let names_str = format_param_names(missing_names);
-        if count == 1 {
-            SimpleException::new_msg(
-                ExcType::TypeError,
-                format!("{name}() missing 1 required keyword-only argument: {names_str}"),
-            )
-            .into()
-        } else {
-            SimpleException::new_msg(
-                ExcType::TypeError,
-                format!("{name}() missing {count} required keyword-only arguments: {names_str}"),
-            )
-            .into()
-        }
+        Self::type_error(missing_arguments_msg(name, "keyword-only", missing_names))
     }
 
     /// Creates a TypeError for too many positional arguments to a callable whose
@@ -754,24 +658,6 @@ pub(crate) trait ExcTypeExt: Sized {
         .into()
     }
 
-    /// Creates a TypeError for when a positional argument conflicts with a keyword argument
-    /// of the same name in a C-implemented type constructor.
-    ///
-    /// Matches CPython's `PyArg_ParseTupleAndKeywords` format:
-    /// `argument for function given by name ('{key}') and position ({pos})`
-    ///
-    /// The position is 1-indexed, matching CPython's convention. The `func_descriptor` is
-    /// typically `"function"` for most C types (like `datetime`), matching CPython's generic
-    /// wording for `PyArg_ParseTupleAndKeywords`.
-    #[must_use]
-    fn type_error_positional_keyword_conflict(func_descriptor: &str, key: &str, pos: usize) -> RunError {
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("argument for {func_descriptor} given by name ('{key}') and position ({pos})"),
-        )
-        .into()
-    }
-
     /// Creates a TypeError for unexpected keyword argument.
     ///
     /// Matches CPython's format: `{name}() got an unexpected keyword argument '{key}'`
@@ -782,116 +668,6 @@ pub(crate) trait ExcTypeExt: Sized {
             format!("{name}() got an unexpected keyword argument '{key}'"),
         )
         .into()
-    }
-
-    /// Creates a TypeError for unexpected keyword argument in C-implemented types.
-    ///
-    /// Matches CPython's `PyArg_ParseTupleAndKeywords` format:
-    /// `this function got an unexpected keyword argument '{key}'`
-    #[must_use]
-    fn type_error_c_unexpected_keyword(key: &str) -> RunError {
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("this function got an unexpected keyword argument '{key}'"),
-        )
-        .into()
-    }
-
-    /// Creates a TypeError for too many arguments to a C-implemented type.
-    ///
-    /// Matches CPython's `PyArg_ParseTupleAndKeywords` format:
-    /// `function takes at most {max} arguments ({actual} given)`
-    #[must_use]
-    fn type_error_c_at_most(max: usize, actual: usize) -> RunError {
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("function takes at most {max} arguments ({actual} given)"),
-        )
-        .into()
-    }
-
-    /// Variant of [`type_error_c_at_most`] used by C constructors that explicitly
-    /// say "positional arguments" (e.g. `datetime`):
-    /// `function takes at most {max} positional arguments ({actual} given)`
-    #[must_use]
-    fn type_error_c_at_most_positional(max: usize, actual: usize) -> RunError {
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("function takes at most {max} positional arguments ({actual} given)"),
-        )
-        .into()
-    }
-
-    /// Hybrid wording used by C constructors that mix positional-or-keyword
-    /// slots with keyword-only slots (e.g. `datetime`, where `fold` is
-    /// keyword-only). CPython's `PyArg_ParseTupleAndKeywords` emits two
-    /// distinct messages depending on whether the caller could conceivably
-    /// have meant the overflow args to fill the keyword-only tail:
-    ///
-    /// - `actual <= max_total`: the extra positionals *could* have filled the
-    ///   trailing keyword-only slots, so the error pins blame on positional
-    ///   overflow specifically — `function takes at most {max_pos} positional
-    ///   arguments ({actual} given)`.
-    /// - `actual > max_total`: there is no slot of any kind for the extras,
-    ///   so the error reports the total slot count without the "positional"
-    ///   qualifier — `function takes at most {max_total} arguments ({actual}
-    ///   given)`.
-    ///
-    /// `max_pos` is the number of positional-or-keyword slots; `max_total`
-    /// adds the trailing keyword-only slot count. When `max_total == max_pos`
-    /// (no kw-only fields) this collapses to [`type_error_c_at_most_positional`].
-    #[must_use]
-    fn type_error_c_at_most_positional_or_total(max_pos: usize, max_total: usize, actual: usize) -> RunError {
-        if actual > max_total && max_total > max_pos {
-            Self::type_error_c_at_most(max_total, actual)
-        } else {
-            Self::type_error_c_at_most_positional(max_pos, actual)
-        }
-    }
-
-    /// Creates a TypeError for a missing required argument in a C-implemented type.
-    ///
-    /// Matches CPython's `PyArg_ParseTupleAndKeywords` format:
-    /// `function missing required argument '{arg_name}' (pos {pos})`
-    #[must_use]
-    fn type_error_c_missing_required(arg_name: &str, pos: usize) -> RunError {
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("function missing required argument '{arg_name}' (pos {pos})"),
-        )
-        .into()
-    }
-
-    /// Creates a TypeError for a missing required argument in a C-implemented type,
-    /// with a function name prefix.
-    ///
-    /// Matches CPython's format for types like `timezone`:
-    /// `{name}() missing required argument '{arg_name}' (pos {pos})`
-    #[must_use]
-    fn type_error_c_missing_required_named(name: &str, arg_name: &str, pos: usize) -> RunError {
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("{name}() missing required argument '{arg_name}' (pos {pos})"),
-        )
-        .into()
-    }
-
-    /// Named positional-overflow wording used by clinic functions with
-    /// keyword-only slots (e.g. `os.stat`/`os.mkdir`): `{name}() takes
-    /// {exactly|at most} {max} positional argument{s} ({actual} given)` —
-    /// "exactly" when every positional param is required, and `takes no
-    /// positional arguments` when there are none (`DirEntry.is_dir`).
-    #[must_use]
-    fn type_error_named_positional(name: &str, max: usize, actual: usize, exact: bool) -> RunError {
-        let message = if max == 0 {
-            // `_PyArg_UnpackKeywords` drops the count for keyword-only signatures.
-            format!("{name}() takes no positional arguments")
-        } else {
-            let qualifier = if exact { "exactly" } else { "at most" };
-            let plural = if max == 1 { "" } else { "s" };
-            format!("{name}() takes {qualifier} {max} positional argument{plural} ({actual} given)")
-        };
-        SimpleException::new_msg(ExcType::TypeError, message).into()
     }
 
     /// Creates a TypeError matching the `os` module's `path_t` converter:
@@ -2967,17 +2743,6 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(
             ExcType::TypeError,
             format!("sequence index must be integer, not '{type_}'"),
-        )
-        .into()
-    }
-
-    /// `TypeError: deque() takes at most 2 arguments (N given)` — CPython's own
-    /// wording, which no `FromArgs` style reproduces.
-    #[must_use]
-    fn type_error_deque_too_many_args(given: usize) -> RunError {
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("deque() takes at most 2 arguments ({given} given)"),
         )
         .into()
     }
