@@ -54,6 +54,9 @@ await session.feedRun('x = 21')
 console.log(await session.feedRun('x * 2')) // 42
 ```
 
+The [sandbox prelude](../limitations/modules.md#sandbox-prelude) loads common modules such as `json` on first use.
+Use `pool.checkout({ prelude: false })` to require explicit imports.
+
 ## Getting values in
 
 `inputs` binds values as globals eagerly.

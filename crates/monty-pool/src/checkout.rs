@@ -54,6 +54,8 @@ pub struct ReplConfig {
     /// Sandbox resource limits enforced inside the worker. `None` means
     /// unlimited (except monty's standard recursion-depth default).
     pub limits: Option<ResourceLimits>,
+    /// Make common sandbox modules available on first use. Defaults to true.
+    pub prelude: bool,
     /// Type-check every fed snippet before executing it.
     pub type_check: bool,
     /// Stub declarations made available to type checking.
@@ -125,6 +127,7 @@ impl Default for ReplConfig {
         Self {
             script_name: "main.py".to_owned(),
             limits: None,
+            prelude: true,
             type_check: false,
             type_check_stubs: None,
             type_check_config: TypeCheckingConfig::default(),
@@ -2997,6 +3000,7 @@ fn configure_request(repl: &ReplConfig, pool: &PoolConfig) -> pb::Configure {
         script_name: repl.script_name.clone(),
         execution_clock: (!pool.transport.is_remote()).then(|| pb::ExecutionClock::from(pool.execution_clock) as i32),
         limits: repl.limits.as_ref().map(Into::into),
+        prelude: repl.prelude,
         type_check: repl.type_check,
         type_check_stubs: repl.type_check_stubs.clone(),
         type_check_format: pb::TypeCheckFormat::from(repl.type_check_config.format).into(),

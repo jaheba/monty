@@ -16,8 +16,8 @@
 use std::{str::FromStr, sync::Arc};
 
 use monty_types::{
-    ExcType, ExtFunctionResult, ImportArgs, MAX_SEARCH_DIRS, ModuleFile, OsFunctionCall, SANDBOX_MODULE_NAMES,
-    is_identifier,
+    ExcType, ExtFunctionResult, ImportArgs, MAX_SEARCH_DIRS, ModuleFile, OsFunctionCall, PRELUDE_MODULES,
+    SANDBOX_MODULE_NAMES, is_identifier,
 };
 
 use super::{
@@ -112,6 +112,34 @@ struct FileParent {
 }
 
 impl VM<'_> {
+    /// Like a builtin, a prelude module leaves the global slot unbound.
+    /// A native or cached import pushes the value now. A fresh vendored
+    /// import pushes its initializer frame above the module on the stack.
+    pub(super) fn load_prelude(&mut self, name_id: StringId) -> RunResult<bool> {
+        if !self.env.options.prelude {
+            return Ok(false);
+        }
+        let name = self.interns.get_str(name_id);
+        if !PRELUDE_MODULES.contains(&name) {
+            return Ok(false);
+        }
+        if let Some(id) = self
+            .interns
+            .static_string(name_id)
+            .and_then(|key| self.import_native(key))
+        {
+            self.push(Value::Ref(id));
+        } else {
+            // No search path: a prelude lookup must never request a host module.
+            match self.find_module(name.to_owned(), OnMiss::ModuleNotFound, |_| None)? {
+                CallResult::Value(value) => self.push(value),
+                CallResult::FramePushed => {}
+                _ => unreachable!("a sandbox-only import cannot suspend to the host"),
+            }
+        }
+        Ok(true)
+    }
+
     /// `import name` for a name that is not a native module: the cached or
     /// vendored module, else the host's `import` call, searching [`SEARCH_PATH`].
     pub(super) fn import_top_level(&mut self, name: &str) -> RunResult<CallResult> {

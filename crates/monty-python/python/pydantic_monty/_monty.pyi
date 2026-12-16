@@ -814,6 +814,7 @@ class Monty:
         self,
         *,
         script_name: str = 'main.py',
+        prelude: bool = True,
         limits: ResourceLimits | None = None,
         type_check: bool = False,
         type_check_stubs: str | None = None,
@@ -835,6 +836,10 @@ class Monty:
                 basis of the sandbox's `__file__`: its final path component
                 placed under the working directory the feed starts in
                 (`/main.py` by default).
+            prelude: Resolve common standard library modules such as `json`
+                and `math` on first use, before consulting `external_lookup`.
+                Assignments and `inputs` shadow them. Set to `False` to require
+                explicit imports. Restored sessions keep their saved setting.
             limits: Resource limits enforced inside the worker, plus `max_suspensions`,
                 which the pool enforces itself.
             type_check: Type-check each fed snippet before executing it; each
@@ -1164,6 +1169,7 @@ class AsyncMonty:
         self,
         *,
         script_name: str = 'main.py',
+        prelude: bool = True,
         limits: ResourceLimits | None = None,
         type_check: bool = False,
         type_check_stubs: str | None = None,
@@ -1334,6 +1340,7 @@ class AsyncMontyRemote:
         self,
         *,
         script_name: str = 'main.py',
+        prelude: bool = True,
         limits: ResourceLimits | None = None,
         type_check: bool = False,
         type_check_stubs: str | None = None,

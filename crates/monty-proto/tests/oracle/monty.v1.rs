@@ -872,6 +872,9 @@ pub struct Configure {
     /// `StreamedCalls` on must clear it before forwarding.
     #[prost(bool, tag = "17")]
     pub accepts_streamed_calls: bool,
+    /// Resolve unbound prelude names as sandbox modules. Absent for older clients.
+    #[prost(bool, tag = "18")]
+    pub prelude: bool,
     /// The session's first request, so that one round trip opens the session and
     /// runs it. If the `Configure` is refused, the request does not run and the
     /// reply is `SessionRefused`; otherwise the reply is the request's own,

@@ -74,6 +74,21 @@ with Monty() as pool:
 
 When the `with` block on the session exits, the worker goes back to the pool and the session state is gone.
 
+## Sandbox prelude
+
+The sandbox loads [common modules](../limitations/modules.md#sandbox-prelude) the first time you use their names.
+
+```python
+from pydantic_monty import Monty
+
+with Monty() as pool:
+    with pool.checkout(type_check=True) as session:
+        print(session.feed_run("math.sqrt(json.loads('81'))"))
+        #> 9.0
+```
+
+Set `pool.checkout(prelude=False)` to require explicit imports, for example when checking code you plan to run in CPython.
+
 ## Getting values in
 
 There are two ways to give the sandbox values from the host.

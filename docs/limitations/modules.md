@@ -12,6 +12,23 @@ Native, vendored and file modules are cached for the session, but Python code ca
 Assigning a native module's attributes raises `AttributeError`, as in `sys.x = 1`.
 [Host modules](#host-modules) are not cached.
 
+## Sandbox prelude
+
+Pool sessions resolve these names without an explicit import by default:
+
+`asyncio`, `base64`, `bisect`, `collections`, `copy`, `csv`, `dataclasses`, `datetime`, `decimal`, `functools`,
+`hashlib`, `heapq`, `io`, `itertools`, `json`, `math`, `os`, `random`, `re`, `statistics`, `textwrap`, `time`, `typing`.
+
+Reading `json` loads the same module as `import json` and leaves the global name unbound.
+The module stays in the session cache. An assignment, explicit import or host input shadows the fallback.
+Deleting that global reveals the module again. Local variables keep Python's usual scope rules.
+The fallback takes precedence over a host name lookup and adds no attributes to the `builtins` module.
+
+Set `prelude=False` on Python checkout, `prelude: false` in JavaScript checkout options or `ReplConfig::prelude` to
+`false` in Rust to require explicit imports. The in-process interpreter defaults to explicit imports.
+Restoring a session keeps its saved setting. Older dumps and clients that omit the setting have no prelude.
+Workers predating the option ignore it.
+
 ## Modules available
 
 | Module          | See                                   |

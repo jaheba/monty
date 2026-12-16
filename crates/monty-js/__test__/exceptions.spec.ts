@@ -18,6 +18,11 @@ const isRuntimeError = { instanceOf: MontyRuntimeError }
 const isSyntaxError = { instanceOf: MontySyntaxError }
 const isTypingError = { instanceOf: MontyTypingError }
 
+test('the sandbox prelude is optional', async () => {
+  t.is(await run('math.sqrt(9)', { typeCheck: true }), 3)
+  await t.throwsAsync(() => run('math.sqrt(9)', { prelude: false }), isRuntimeError)
+})
+
 test('remote policy reasons do not occupy Error.cause', () => {
   const disconnected = new MontyDisconnectError('connection closed', { remoteCause: 'idle_timeout' })
   const refused = new MontyRefusedError('session refused', { remoteCause: 'capacity' })

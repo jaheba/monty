@@ -206,6 +206,34 @@ impl Display for ModuleStubError {
 
 impl Error for ModuleStubError {}
 
+/// Modules available by bare name in sessions with the prelude enabled.
+/// The worker uses the same names for type checking and runtime lookup.
+pub const PRELUDE_MODULES: &[&str] = &[
+    "asyncio",
+    "base64",
+    "bisect",
+    "collections",
+    "copy",
+    "csv",
+    "dataclasses",
+    "datetime",
+    "decimal",
+    "functools",
+    "hashlib",
+    "heapq",
+    "io",
+    "itertools",
+    "json",
+    "math",
+    "os",
+    "random",
+    "re",
+    "statistics",
+    "textwrap",
+    "time",
+    "typing",
+];
+
 /// Module names reserved by the sandbox, excluding the dotted name `os.path`.
 /// Imports of these names never reach the host, even when the runtime does not provide the module.
 /// Keep in sync with the runtime's `StandardLib` and the vendored modules in `crates/monty/stdlib/vendor.toml`.

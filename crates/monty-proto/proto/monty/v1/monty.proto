@@ -720,6 +720,8 @@ message Configure {
   // protocol version change is needed. A forwarder that cannot pass
   // `StreamedCalls` on must clear it before forwarding.
   bool accepts_streamed_calls = 17;
+  // Resolve unbound prelude names as sandbox modules. Absent for older clients.
+  bool prelude = 18;
 }
 
 // How a serving relay treats the session's state; workers ignore it.

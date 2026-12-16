@@ -83,6 +83,9 @@ async fn main() -> Result<(), PoolError> {
 }
 ```
 
+`ReplConfig::prelude` defaults to true. Unbound names such as `json` load the corresponding sandbox module on first
+use, before the pool receives a name lookup. Set it to false to require explicit imports.
+
 `ReplConfig` sets per-session `ResourceLimits`, type checking of every snippet, and `print_flush_interval`.
 The flush interval batches `print()` output; `Duration::ZERO` sends one event per completed line.
 Its `os_policy` sets the clock, timezone, initial random state and sleep policy for the session.

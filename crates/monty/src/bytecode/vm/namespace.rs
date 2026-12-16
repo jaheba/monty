@@ -379,7 +379,7 @@ impl<'h> VM<'h> {
                 }
             }
             FrameGlobals::Slots if flags & NAME_CALLABLE != 0 && stringify.is_none() && !without_host => {
-                self.load_global_callable(slot, name_id);
+                self.load_global_callable(slot, name_id)?;
                 Ok(None)
             }
             // An unresolved name stringifies, or raises, rather than asking the host.
@@ -401,6 +401,8 @@ impl<'h> VM<'h> {
                     return Err(self.name_error(slot, Some(name_id)));
                 } else if let Some(builtin) = self.builtin_for_name(name_id) {
                     self.push(builtin);
+                } else if self.load_prelude(name_id)? {
+                    return Ok(None);
                 } else if stringify.is_some() {
                     let stringifier = self.stringifier(name_id);
                     self.push(stringifier);

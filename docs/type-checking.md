@@ -4,6 +4,9 @@ Monty supports modern Python type hints and bundles [ty](https://docs.astral.sh/
 binary.
 There is nothing extra to install or configure.
 
+The checker follows the session's [sandbox prelude](limitations/modules.md#sandbox-prelude) setting.
+With the prelude enabled, ty can check `math.sqrt(9)` without an import and still report a misspelled attribute.
+
 Type checking is optional and off by default.
 Turn it on per session:
 

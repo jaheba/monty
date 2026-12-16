@@ -34,6 +34,7 @@ export function setupPool(options: MontyOptions = {}): PoolFixture {
       scriptName,
       limits,
       typeCheck,
+      prelude,
       typeCheckStubs,
       typeCheckFormat,
       typeCheckColor,
@@ -46,6 +47,7 @@ export function setupPool(options: MontyOptions = {}): PoolFixture {
     const session = await get().checkout({
       ...(scriptName !== undefined ? { scriptName } : {}),
       ...(limits !== undefined ? { limits } : {}),
+      ...(prelude !== undefined ? { prelude } : {}),
       ...(typeCheck !== undefined ? { typeCheck } : {}),
       ...(typeCheckStubs !== undefined ? { typeCheckStubs } : {}),
       ...(typeCheckFormat !== undefined ? { typeCheckFormat } : {}),

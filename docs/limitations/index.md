@@ -79,6 +79,7 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
 
 ## Standard library
 
+The [sandbox prelude](modules.md#sandbox-prelude) makes some modules available without an import in pool sessions.
 The following modules are present.
 `pydantic` is not part of CPython's standard library: Monty implements a subset of it natively.
 

@@ -19,6 +19,10 @@ pub const SOURCE_SCAN_THRESHOLD: usize = 4 * 1024;
 /// fed to the session compiles the same way.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct CompileOptions {
+    /// Resolve unbound prelude names as sandbox modules on first use.
+    /// Off for direct interpreter use. Sandbox pools enable this by default.
+    #[serde(default)]
+    pub prelude: bool,
     /// Give failed `assert` statements pytest-style introspected messages,
     /// deliberately diverging from CPython; see `limitations/assert.md`.
     /// On by default with a 120-byte operand-repr truncation.
@@ -32,6 +36,7 @@ pub struct CompileOptions {
 impl Default for CompileOptions {
     fn default() -> Self {
         Self {
+            prelude: false,
             assert_message_annotations: AssertMessageAnnotations::default(),
             source_scan_threshold: SOURCE_SCAN_THRESHOLD,
         }

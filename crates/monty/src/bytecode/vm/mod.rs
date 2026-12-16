@@ -1465,7 +1465,7 @@ impl<'h> VM<'h> {
                 Opcode::LoadGlobalCallable => {
                     let (slot, name_idx) = self.current_frame.fetch_u16_u16();
                     let name_id = StringId::from_index(name_idx);
-                    self.load_global_callable(slot, name_id);
+                    try_catch!(self, self.load_global_callable(slot, name_id));
                 }
                 Opcode::StoreGlobal => {
                     let slot = self.current_frame.fetch_u16();
@@ -2795,27 +2795,26 @@ impl<'h> VM<'h> {
     /// (see [`builtin_for_name`]) so `f()` style calls into a builtin still work when
     /// the name happens to have a module slot allocated (e.g. because the module also
     /// `def`-binds the same name elsewhere) but that slot is currently `Undefined`.
-    fn load_global_callable(&mut self, slot: u16, name_id: StringId) {
+    fn load_global_callable(&mut self, slot: u16, name_id: StringId) -> RunResult<()> {
         let value = self.globals[slot as usize].clone_with_heap(self);
-
-        if matches!(value, Value::Undefined) {
-            if let Some(builtin) = self.builtin_for_name(name_id) {
-                self.push(builtin);
-                return;
-            }
-            // A reserved module dunder (e.g. `__name__`) in call position resolves
-            // to its fixed value; the subsequent call then fails with the usual
-            // "object is not callable" error, matching CPython.
-            if let Some(value) = self.module_dunder(name_id) {
-                self.push(value);
-                return;
-            }
+        if !matches!(value, Value::Undefined) {
+            self.push(value);
+        } else if !self.load_global_fallback(name_id)? {
             // Save the load instruction's IP so NameError tracebacks point to the name
             self.ext_function_load_ip = Some(self.instruction_ip);
             let function = self.heap.get_ext_function(self.interns.get_str(name_id), false);
             self.push(function);
-        } else {
+        }
+        Ok(())
+    }
+
+    /// Reads and calls must agree on which names take precedence over host bindings.
+    fn load_global_fallback(&mut self, name_id: StringId) -> RunResult<bool> {
+        if let Some(value) = self.builtin_for_name(name_id).or_else(|| self.module_dunder(name_id)) {
             self.push(value);
+            Ok(true)
+        } else {
+            self.load_prelude(name_id)
         }
     }
 
@@ -2926,12 +2925,7 @@ impl<'h> VM<'h> {
                 // No name available — raise NameError directly
                 return Err(self.name_error(slot, None));
             };
-            if let Some(builtin) = self.builtin_for_name(name_id) {
-                self.push(builtin);
-                return Ok(None);
-            }
-            if let Some(value) = self.module_dunder(name_id) {
-                self.push(value);
+            if self.load_global_fallback(name_id)? {
                 return Ok(None);
             }
             Ok(Some(FrameExit::NameLookup {

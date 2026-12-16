@@ -90,6 +90,8 @@ export interface CheckoutOptions {
   limits?: ResourceLimits
   /** Type-check each fed snippet before executing it (default false). */
   typeCheck?: boolean
+  /** Resolve common standard library modules on first use. Defaults to true. */
+  prelude?: boolean
   /** Global type-checking stubs. Supply module stubs through `ExternalModule.stubs` in `externalModules`. */
   typeCheckStubs?: string
   /**
@@ -279,6 +281,7 @@ export function nativeCheckoutOptions(options: CheckoutOptions): Record<string, 
     scriptName: options.scriptName ?? 'main.py',
     ...(options.limits !== undefined ? { limits: options.limits } : {}),
     typeCheck: options.typeCheck ?? false,
+    prelude: options.prelude ?? true,
     ...(options.typeCheckStubs !== undefined ? { typeCheckStubs: options.typeCheckStubs } : {}),
     ...(options.typeCheckFormat !== undefined ? { typeCheckFormat: options.typeCheckFormat } : {}),
     ...(options.typeCheckColor !== undefined ? { typeCheckColor: options.typeCheckColor } : {}),

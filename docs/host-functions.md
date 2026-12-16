@@ -117,7 +117,9 @@ Both put host values in front of the sandbox, but they differ in *when*:
 | Missing name | not applicable                   | `NameError` in the sandbox    |
 
 A name present in both is served by the eager `inputs` binding.
-Lookup only runs for undefined names; it does not override builtins.
+Lookup only runs for names that remain undefined after checking builtins and the
+[sandbox prelude](limitations/modules.md#sandbox-prelude).
+If a host function is named `time`, for example, disable the prelude to make `time()` call the host function.
 See [host-function proxies](limitations/host-values.md#host-function-proxies) for caching and rebinding rules.
 
 Pass host functions through `external_lookup`.

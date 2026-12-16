@@ -658,6 +658,7 @@ impl Worker {
             execution_clock,
             type_check,
             type_check_stubs,
+            prelude,
             assert_message_annotations,
             // read above, through the accessor that validates the enum number
             type_check_format: _,
@@ -692,8 +693,9 @@ impl Worker {
             pending_module_files: BTreeMap::new(),
             cached_type_files: BTreeMap::new(),
         });
-        // Missing field means an older client; the feature defaults to on.
         let options = CompileOptions {
+            prelude,
+            // Older clients omit the assert setting, which defaults to on.
             assert_message_annotations: assert_message_annotations.map_or_else(
                 AssertMessageAnnotations::default,
                 AssertMessageAnnotations::from_max_bytes,
@@ -819,7 +821,7 @@ impl Worker {
         type_checked: bool,
         sink: &mut dyn EventSink,
     ) -> pb::WorkerEvent {
-        if type_checked && let Some(event) = self.type_check_feed(checked.code()) {
+        if type_checked && let Some(event) = self.type_check_feed(checked.code(), repl.options().prelude) {
             self.state = SessionState::Ready(repl);
             self.discard_pending_snippet();
             return event;
@@ -1475,7 +1477,7 @@ impl Worker {
     }
 
     /// Checks against accumulated stubs and imports, returning an event on failure.
-    fn type_check_feed(&mut self, code: &str) -> Option<pb::WorkerEvent> {
+    fn type_check_feed(&mut self, code: &str, prelude: bool) -> Option<pb::WorkerEvent> {
         let state = self.type_check.as_ref()?;
         let stubs =
             (!state.committed_stubs.is_empty()).then(|| SourceFile::new(&state.committed_stubs, "repl_type_stubs.pyi"));
@@ -1487,6 +1489,9 @@ impl Worker {
         let type_checker = self
             .type_checker
             .get_or_insert_with(|| self.warm_checker.take().unwrap_or_default());
+        if prelude && let Err(err) = type_checker.enable_prelude() {
+            return Some(protocol_violation(&format!("failed to install prelude: {err}")));
+        }
         match type_checker.run_with_imports(
             &SourceFile::new(code, &self.script_name),
             &context,

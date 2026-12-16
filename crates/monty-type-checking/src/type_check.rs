@@ -5,7 +5,7 @@ use std::{
     mem,
 };
 
-use monty_types::{ModuleFile, ModuleStub, TypeCheckingConfig, TypeCheckingFormat};
+use monty_types::{ModuleFile, ModuleStub, PRELUDE_MODULES, TypeCheckingConfig, TypeCheckingFormat};
 use ruff_db::{
     Db as _,
     diagnostic::{
@@ -66,11 +66,27 @@ pub struct TypeCheckContext<'a> {
 pub struct TypeChecker {
     db: MemoryDb,
     next_revision: u128,
+    prelude_enabled: bool,
     /// Paths of file dependencies installed for the previous check.
     import_paths: Vec<SystemPathBuf>,
 }
 
 impl TypeChecker {
+    /// Teach ty about the sandbox's fallback names for the lifetime of this session.
+    /// Project builtins, unlike imports prepended to the snippet, remain visible
+    /// after a shadowing global is deleted. Stub imports need explicit re-exports.
+    pub fn enable_prelude(&mut self) -> Result<(), String> {
+        if !self.prelude_enabled {
+            let mut source = String::new();
+            for name in PRELUDE_MODULES {
+                writeln!(source, "import {name} as {name}").map_err(to_string)?;
+            }
+            self.write_root_file(&SystemPathBuf::from(SRC_ROOT).join("__builtins__.pyi"), &source)?;
+            self.prelude_enabled = true;
+        }
+        Ok(())
+    }
+
     /// Type check some python source code, checking if it's valid to run with monty.
     ///
     /// # Arguments
