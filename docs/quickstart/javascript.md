@@ -54,8 +54,12 @@ await session.feedRun('x = 21')
 console.log(await session.feedRun('x * 2')) // 42
 ```
 
+## Sandbox prelude
+
 The [sandbox prelude](../limitations/modules.md#sandbox-prelude) loads common modules such as `json` on first use.
-Use `pool.checkout({ prelude: false })` to require explicit imports.
+Assignments and `inputs` shadow these names. The prelude takes precedence over `externalLookup`, so a host function
+called `time` would be hidden by the `time` module. Use `pool.checkout({ prelude: false })` to require explicit imports
+and make the host function available as `time()`.
 
 ## Getting values in
 

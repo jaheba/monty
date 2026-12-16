@@ -7,9 +7,9 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapRead, HeapReadOutput},
+    heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput},
     intern::{Interns, StaticStrings, StringId},
-    types::{Dict, List, str::PyStr},
+    types::{Dict, List, descriptor, str::PyStr},
     value::Value,
 };
 
@@ -221,7 +221,7 @@ impl Module {
     }
 }
 
-impl<'h> HeapRead<'h, Module> {
+impl<'h> HeapObjectRead<'h, Module> {
     /// Gets an attribute by string ID for the `py_getattr` trait method.
     ///
     /// Returns the attribute value if found, or `None` if the attribute doesn't exist.
@@ -262,7 +262,9 @@ impl<'h> HeapRead<'h, Module> {
                 vm.call_function(value, args)
             }
             None if self.get(vm.heap).prelude(vm).contains(&attr.as_str(vm)) => {
-                Err(ExcType::type_error("'module' object is not callable"))
+                // Resolve the attribute first, even when a vendored initializer pushes a frame.
+                let (args, vm) = args_guard.into_parts();
+                descriptor::call_attr(self.clone_value(vm.heap), attr, args, vm)
             }
             None => Err(ExcType::attribute_error_module(
                 self.get(vm.heap).error_name(vm).ok(),
@@ -270,7 +272,9 @@ impl<'h> HeapRead<'h, Module> {
             )),
         }
     }
+}
 
+impl<'h> HeapRead<'h, Module> {
     /// Binds an attribute on a file module's namespace, so the module's own
     /// functions see it; other modules reject assignment.
     pub fn py_set_attr(&self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {

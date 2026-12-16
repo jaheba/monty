@@ -789,6 +789,7 @@ fn the_prelude_survives_conflicting_script_and_stub_paths() {
         let err = checker.run(source, stubs, concise()).err().expect("reserved path");
         assert!(err.contains("reserved for the sandbox prelude"), "{err}");
     }
+    checker.enable_prelude().unwrap();
     assert!(checker.run(&script, None, concise()).unwrap().is_none());
 }
 

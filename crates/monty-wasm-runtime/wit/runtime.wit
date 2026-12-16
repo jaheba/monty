@@ -298,6 +298,8 @@ interface worker {
         script-name: string,
         limits: option<resource-limits>,
         type-check: bool,
+        /// Load common standard library modules such as json on first use.
+        /// Each host must supply this flag and chooses its own default.
         prelude: bool,
         type-check-stubs: option<string>,
         assert-message-annotations: option<u32>,

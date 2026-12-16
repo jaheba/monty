@@ -20,7 +20,15 @@ const isTypingError = { instanceOf: MontyTypingError }
 
 test('the sandbox prelude is optional', async () => {
   t.is(await run('math.sqrt(9)', { typeCheck: true }), 3)
-  await t.throwsAsync(() => run('math.sqrt(9)', { prelude: false }), isRuntimeError)
+  const error = await t.throwsAsync(() => run('math.sqrt(9)', { prelude: false }), isRuntimeError)
+  t.is(error.message, "NameError: name 'math' is not defined")
+})
+
+test('the prelude takes precedence over externalLookup but yields to inputs', async () => {
+  const externalLookup = { time: () => 42 }
+  t.is(await run("hasattr(time, 'time')", { externalLookup }), true)
+  t.is(await run('time()', { prelude: false, externalLookup }), 42)
+  t.is(await run('time', { inputs: { time: 7 } }), 7)
 })
 
 test('remote policy reasons do not occupy Error.cause', () => {

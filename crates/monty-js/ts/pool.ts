@@ -90,7 +90,11 @@ export interface CheckoutOptions {
   limits?: ResourceLimits
   /** Type-check each fed snippet before executing it (default false). */
   typeCheck?: boolean
-  /** Resolve common standard library modules on first use. Defaults to true. */
+  /**
+   * Load [common modules](https://pydantic.dev/docs/monty/limitations/modules#sandbox-prelude)
+   * such as `json` on first use. Defaults to true. Assignments and `inputs` shadow these names,
+   * which take precedence over `externalLookup`. Set to false to require explicit imports.
+   */
   prelude?: boolean
   /** Global type-checking stubs. Supply module stubs through `ExternalModule.stubs` in `externalModules`. */
   typeCheckStubs?: string

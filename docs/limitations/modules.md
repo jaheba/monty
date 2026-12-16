@@ -29,9 +29,9 @@ The same names are available through `builtins`. If a host input shadows `json`,
 `from builtins import json` loads and binds just `json`. `from builtins import *` loads and binds the entire prelude
 along with the other public builtins, replacing any globals with the same names.
 
-Set `prelude=False` on Python checkout, `prelude: false` in JavaScript checkout options or `ReplConfig::prelude` to
-`false` in Rust to require explicit imports. The in-process interpreter and CLI default to explicit imports.
-Use `monty --prelude` to enable the same fallback on the command line.
+The in-process interpreter and CLI default to explicit imports.
+See the [Python](../quickstart/python.md#sandbox-prelude) and [JavaScript](../quickstart/javascript.md#sandbox-prelude)
+quickstarts, [Rust checkout options](../api/rust/monty-pool.md#replconfig) and [CLI options](../cli.md) for configuration.
 Restoring a session keeps its saved setting. Older dumps and clients that omit the setting have no prelude.
 Workers predating the option ignore it.
 

@@ -1071,6 +1071,16 @@ fn a_repeated_import_rebinds_its_name() {
 }
 
 #[test]
+fn omitted_prelude_requires_explicit_imports() {
+    let mut worker = Worker::default();
+    configure(&mut worker, true);
+    let (_, event) = feed(&mut worker, "math.sqrt(4)");
+    assert!(expect_typing_error(event).contains("math"));
+    let (_, event) = feed(&mut worker, "import math\nmath.sqrt(4)");
+    assert!(matches!(event, pb::worker_event::Kind::Complete(_)), "{event:?}");
+}
+
+#[test]
 fn a_committed_import_carries_into_the_next_feed() {
     let mut worker = Worker::default();
     configure(&mut worker, true);

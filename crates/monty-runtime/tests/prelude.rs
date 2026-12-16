@@ -1,7 +1,11 @@
 //! The standalone CLI requires explicit imports unless the caller enables the prelude.
 #![cfg(feature = "standalone")]
 
-use std::process::Command;
+use std::{
+    fs,
+    io::Write,
+    process::{Command, Stdio},
+};
 
 #[test]
 fn command_and_type_checker_share_the_prelude() {
@@ -25,6 +29,41 @@ fn command_and_type_checker_share_the_prelude() {
     let interactive = run(&["--prelude", "-i"]);
     assert!(interactive.status.success());
     assert_eq!(String::from_utf8_lossy(&interactive.stdout).lines().next(), Some("42"));
+}
+
+#[test]
+fn file_and_interactive_file_share_the_prelude() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prelude.py");
+    fs::write(&path, "print(math.sqrt(9))").unwrap();
+    for args in [["--prelude", "-t"], ["--prelude", "-i"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_monty"))
+            .args(args)
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(String::from_utf8_lossy(&output.stdout).lines().next(), Some("3.0"));
+    }
+}
+
+#[test]
+fn repl_without_a_script_uses_the_prelude() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_monty"))
+        .arg("--prelude")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"print(json.loads('40') + 2)\nexit\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("42"));
 }
 
 #[test]

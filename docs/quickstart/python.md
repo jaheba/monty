@@ -87,6 +87,7 @@ with Monty() as pool:
         #> 9.0
 ```
 
+Assignments and `inputs` shadow these names. The prelude takes precedence over `external_lookup`.
 Set `pool.checkout(prelude=False)` to require explicit imports, for example when checking code you plan to run in CPython.
 
 ## Getting values in
