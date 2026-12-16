@@ -5,6 +5,8 @@
 //! The module is an ordinary one, filled from the same table bare builtin names
 //! resolve from. Monty resolves those names from that fixed table, not from this
 //! module, so it is read-only like every bundled module; see `limitations/builtins.md`.
+//! With the prelude enabled, attribute lookup and star imports also see the
+//! virtual exports in [`Module::prelude`], without loading them at creation.
 
 use strum::VariantNames;
 

@@ -48,6 +48,12 @@ impl VM<'_> {
                 .into_iter()
                 .filter(|(key, _)| !key.as_str(self).is_some_and(|name| name.starts_with('_')))
                 .map(|(key, _)| key.clone_with_heap(self.heap))
+                .chain(
+                    module
+                        .prelude(self)
+                        .iter()
+                        .map(|name| Value::InternString(self.interns.intern_runtime(name))),
+                )
                 .collect(),
         };
         Ok(List::allocate(names, self.heap))

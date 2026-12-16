@@ -112,38 +112,40 @@ struct FileParent {
 }
 
 impl VM<'_> {
+    /// Names exposed as both bare builtins and attributes of the builtins module.
+    pub(crate) fn prelude(&self) -> &'static [&'static str] {
+        if self.env.options.prelude { PRELUDE_MODULES } else { &[] }
+    }
+
     /// Like a builtin, a prelude module leaves the global slot unbound.
-    /// A native or cached import pushes the value now. A fresh vendored
-    /// import pushes its initializer frame above the module on the stack.
     pub(super) fn load_prelude(&mut self, name_id: StringId) -> RunResult<bool> {
-        if !self.env.options.prelude {
+        if !self.prelude().contains(&self.interns.get_str(name_id)) {
             return Ok(false);
         }
-        let name = self.interns.get_str(name_id);
-        if !PRELUDE_MODULES.contains(&name) {
-            return Ok(false);
-        }
-        if let Some(id) = self
-            .interns
-            .static_string(name_id)
-            .and_then(|key| self.import_native(key))
-        {
-            self.push(Value::Ref(id));
-        } else {
-            // No search path: a prelude lookup must never request a host module.
-            match self.find_module(name.to_owned(), OnMiss::ModuleNotFound, |_| None)? {
-                CallResult::Value(value) => self.push(value),
-                CallResult::FramePushed => {}
-                _ => unreachable!("a sandbox-only import cannot suspend to the host"),
+        match self.import_prelude(name_id)? {
+            CallResult::Value(module) => self.push(module),
+            // A vendored initializer already has its module on the stack.
+            CallResult::FramePushed => {}
+            other => {
+                other.drop_with(self);
+                return Err(RunError::internal("unexpected prelude import result"));
             }
         }
         Ok(true)
     }
 
-    /// `import name` for a name that is not a native module: the cached or
-    /// vendored module, else the host's `import` call, searching [`SEARCH_PATH`].
-    pub(super) fn import_top_level(&mut self, name: &str) -> RunResult<CallResult> {
-        self.find_module(name.to_owned(), OnMiss::ModuleNotFound, |vm| {
+    /// The prelude has no host search path, even on a cache miss.
+    pub(crate) fn import_prelude(&mut self, name_id: StringId) -> RunResult<CallResult> {
+        self.find_module(
+            self.interns.get_str(name_id),
+            self.interns.static_string(name_id),
+            OnMiss::ModuleNotFound,
+            |_| None,
+        )
+    }
+
+    pub(super) fn import_absolute(&mut self, name: &str, static_name: Option<StaticStrings>) -> RunResult<CallResult> {
+        self.find_module(name, static_name, OnMiss::ModuleNotFound, |vm| {
             Some(
                 SEARCH_PATH
                     .iter()
@@ -249,7 +251,7 @@ impl VM<'_> {
         let parent = self.file_parent(parent)?;
         Some(match parent.search_path {
             None => Err(ExcType::module_not_found_error(name, Some(&parent.name))),
-            Some(dirs) => self.find_module(name.to_owned(), OnMiss::ModuleNotFound, |_| {
+            Some(dirs) => self.find_module(name, None, OnMiss::ModuleNotFound, |_| {
                 (!parent.vendored).then_some(dirs)
             }),
         })
@@ -268,31 +270,37 @@ impl VM<'_> {
                     origin: parent.origin,
                     partial: parent.initializing,
                 };
-                self.find_module(name, on_miss, |_| (!parent.vendored).then_some(dirs))
+                self.find_module(&name, None, on_miss, |_| (!parent.vendored).then_some(dirs))
             }
         })
     }
 
-    /// Looks up a cached or vendored module before asking the host.
-    /// Reserved names and a `None` search path never reach the host.
+    /// Reserved names and a missing search path never reach the host.
     fn find_module(
         &mut self,
-        name: String,
+        name: &str,
+        static_name: Option<StaticStrings>,
         on_miss: OnMiss,
         search_path: impl FnOnce(&Self) -> Option<Vec<String>>,
     ) -> RunResult<CallResult> {
-        if let Some(module) = self.modules.get(&name, self.heap) {
+        if let Some(id) = static_name.and_then(|key| self.import_native(key)) {
+            Ok(CallResult::Value(Value::Ref(id)))
+        } else if let Some(module) = self.modules.get(name, self.heap) {
             Ok(CallResult::Value(module))
-        } else if let Some(vendored) = VendoredSource::find(&name) {
+        } else if let Some(vendored) = VendoredSource::find(name) {
             // TODO(#1275): compile vendored modules once rather than in every session.
-            self.run_file_module(&name, &vendored.path(), &Arc::from(vendored.source()))?;
+            self.run_file_module(name, &vendored.path(), &Arc::from(vendored.source()))?;
             Ok(CallResult::FramePushed)
-        } else if !SANDBOX_MODULE_NAMES.contains(&name.as_str())
+        } else if !SANDBOX_MODULE_NAMES.contains(&name)
             && let Some(dirs) = search_path(self)
         {
-            Ok(PendingImport { name, on_miss }.suspend(dirs))
+            Ok(PendingImport {
+                name: name.to_owned(),
+                on_miss,
+            }
+            .suspend(dirs))
         } else {
-            Err(missed_import(&name, on_miss))
+            Err(missed_import(name, on_miss))
         }
     }
 

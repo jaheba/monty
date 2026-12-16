@@ -293,10 +293,11 @@ pub const SANDBOX_MODULE_NAMES: &[&str] = &[
     "unicodedata",
 ];
 
-/// Vendored typeshed modules outside [`SANDBOX_MODULE_NAMES`], including private dependencies,
-/// plus ty's `ty_extensions`. Hosts may provide these modules at runtime, but
+/// Names reserved for typeshed and ty, including the project builtins stub.
+/// Hosts may provide these modules at runtime, but
 /// [`ModuleStub::new`] rejects their stubs to prevent shadowing the checker's definitions.
 pub const CHECKER_MODULE_NAMES: &[&str] = &[
+    "__builtins__",
     "__future__",
     "__main__",
     "_collections_abc",

@@ -19,7 +19,7 @@ fn vendored_module_loads_only_when_the_name_is_read() {
     };
     let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), options);
     repl.feed_run(
-        "def f(): return textwrap.dedent('  hello')",
+        "import builtins\nassert builtins.json is json\ndef f(): return textwrap.dedent('  hello')",
         vec![],
         PrintWriter::Disabled,
     )
@@ -31,12 +31,12 @@ fn vendored_module_loads_only_when_the_name_is_read() {
 
 #[test]
 fn prelude_uses_the_sandbox_module_cache() {
-    let mut code = String::new();
+    let mut code = String::from("import builtins\nns = {}\nexec('from builtins import *', ns)\n");
     for name in PRELUDE_MODULES {
         assert!(SANDBOX_MODULE_NAMES.contains(name));
         writeln!(
             code,
-            "module = {name}\nimport {name} as explicit\nassert module is explicit"
+            "module = {name}\nimport {name} as explicit\nassert module is explicit is builtins.{name} is ns['{name}']"
         )
         .unwrap();
     }

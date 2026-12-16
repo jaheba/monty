@@ -357,6 +357,8 @@ async def test_feed_run_over_grpc(relay_url: str):
 
 async def test_remote_prelude(relay_url: str):
     async with AsyncMontyRemote(relay_url, request_timeout=30.0) as pool:
+        async with pool.checkout() as session:
+            assert await session.feed_run('math.sqrt(4)') == snapshot(2.0)
         async with pool.checkout(prelude=False) as session:
             with pytest.raises(MontyRuntimeError, match='NameError'):
                 await session.feed_run('math.sqrt(4)')

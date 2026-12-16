@@ -127,6 +127,12 @@ impl VM<'_> {
         }
         let package = module_package(obj, this.heap);
         let is_builtin = package == Some(false);
+        // Prelude modules are attributes, never submodules of a builtins package.
+        if let Some(HeapData::Module(module)) = obj.ref_id().map(|id| this.heap.get(id))
+            && module.prelude(this).contains(&this.interns.get_str(name_id))
+        {
+            return Err(not_a_submodule(&name, is_builtin));
+        }
         let attr = PyStr::Interned(name_id);
         match obj.py_getattr(&attr, this) {
             Ok(CallResult::Value(value)) if package.is_some() && module_package(&value, this.heap).is_some() => {

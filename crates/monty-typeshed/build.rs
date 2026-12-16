@@ -71,6 +71,11 @@ fn write_zipped_typeshed_to(writer: File) -> ZipResult<File> {
             let mut f = File::open(absolute_path)?;
             copy(&mut f, &mut zip).unwrap();
 
+            // Re-export the session's project builtins for qualified and star imports.
+            if normalized_relative_path == "stdlib/builtins.pyi" {
+                writeln!(&mut zip, "\nfrom __builtins__ import *")?;
+            }
+
             // Patch the VERSIONS file to make `ty_extensions` available
             if normalized_relative_path == "stdlib/VERSIONS" {
                 writeln!(&mut zip, "ty_extensions: 3.0-")?;

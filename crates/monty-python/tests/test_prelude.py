@@ -18,6 +18,43 @@ def test_prelude_names(pool: Monty):
             session.feed_run('pathlib')
 
 
+@pytest.mark.parametrize('type_check', [False, True])
+def test_prelude_builtins(pool: Monty, type_check: bool):
+    with pool.checkout(type_check=type_check) as session:
+        session.feed_run(
+            """
+import builtins
+import json as explicit
+assert builtins.json is explicit
+assert builtins.textwrap is textwrap
+from builtins import heapq as queue
+assert queue is heapq
+assert hasattr(builtins, 'io')
+assert getattr(builtins, 'i' + 'o') is io
+"""
+        )
+    with pool.checkout(type_check=type_check) as session:
+        session.feed_run(
+            """
+json = 1
+from builtins import *
+import json as explicit
+assert json is explicit
+assert len([1]) == 1
+assert textwrap.dedent('  hello') == 'hello'
+"""
+        )
+
+
+def test_prelude_builtins_shadowing(pool: Monty):
+    with pool.checkout() as session:
+        assert session.feed_run('import builtins\nbuiltins.json.loads(json)', inputs={'json': '42'}) == snapshot(42)
+        with pytest.raises(MontyRuntimeError, match='TypeError'):
+            session.feed_run('builtins.textwrap()')
+        with pytest.raises(MontyRuntimeError, match='ModuleNotFoundError'):
+            session.feed_run('import builtins.textwrap')
+
+
 def test_prelude_scopes(pool: Monty):
     with pool.checkout() as session:
         session.feed_run(
@@ -95,6 +132,10 @@ def test_checked_prelude_shadowing(pool: Monty):
 
 def test_no_prelude(pool: Monty):
     with pool.checkout(prelude=False) as session:
+        assert session.feed_run("import builtins\nhasattr(builtins, 'json')") is False
+        with pytest.raises(MontyRuntimeError, match='ImportError'):
+            session.feed_run('from builtins import json')
+        session.feed_run('from builtins import *')
         with pytest.raises(MontyRuntimeError, match='NameError'):
             session.feed_run("json.loads('42')")
         assert session.feed_run('json', external_lookup={'json': 'host'}) == snapshot('host')

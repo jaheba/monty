@@ -22,7 +22,12 @@ Pool sessions resolve these names without an explicit import by default:
 Reading `json` loads the same module as `import json` and leaves the global name unbound.
 The module stays in the session cache. An assignment, explicit import or host input shadows the fallback.
 Deleting that global reveals the module again. Local variables keep Python's usual scope rules.
-The fallback takes precedence over a host name lookup and adds no attributes to the `builtins` module.
+The fallback takes precedence over a host name lookup.
+
+The same names are available through `builtins`. If a host input shadows `json`, use `import builtins` and
+`builtins.json.loads(json)` to parse the input. Importing `builtins` alone leaves the prelude modules unloaded.
+`from builtins import json` loads and binds just `json`. `from builtins import *` loads and binds the entire prelude
+along with the other public builtins, replacing any globals with the same names.
 
 Set `prelude=False` on Python checkout, `prelude: false` in JavaScript checkout options or `ReplConfig::prelude` to
 `false` in Rust to require explicit imports. The in-process interpreter and CLI default to explicit imports.

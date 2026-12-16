@@ -2150,14 +2150,6 @@ impl<'h> VM<'h> {
         }
     }
 
-    /// Resolves native names before looking for vendored, file or host modules.
-    pub(super) fn import_absolute(&mut self, name: &str, static_name: Option<StaticStrings>) -> RunResult<CallResult> {
-        match static_name.and_then(|name| self.import_native(name)) {
-            Some(id) => Ok(CallResult::Value(Value::Ref(id))),
-            None => self.import_top_level(name),
-        }
-    }
-
     /// Returns an owned reference if `name` is native. `os.path` and `posixpath` share one entry.
     pub(crate) fn import_native(&mut self, name: StaticStrings) -> Option<HeapId> {
         let module = StandardLib::from_static(name)?;
@@ -2787,14 +2779,8 @@ impl<'h> VM<'h> {
         Ok(())
     }
 
-    /// Loads a global variable in call context, pushing an external function for undefined names.
-    ///
-    /// Unlike `load_global`, this never yields `NameLookup`. When the variable is undefined,
-    /// it allocates an external function so that the subsequent `CallFunction` opcode can
-    /// yield `FunctionCall` instead. Before doing so it tries the builtin fallback
-    /// (see [`builtin_for_name`]) so `f()` style calls into a builtin still work when
-    /// the name happens to have a module slot allocated (e.g. because the module also
-    /// `def`-binds the same name elsewhere) but that slot is currently `Undefined`.
+    /// Calls try builtins, module dunders and the prelude before treating
+    /// an unbound name as a host function. They skip the host name lookup.
     fn load_global_callable(&mut self, slot: u16, name_id: StringId) -> RunResult<()> {
         let value = self.globals[slot as usize].clone_with_heap(self);
         if !matches!(value, Value::Undefined) {
@@ -2908,11 +2894,7 @@ impl<'h> VM<'h> {
         }
     }
 
-    /// Loads a global variable and pushes it onto the stack.
-    ///
-    /// When the variable is undefined, falls back to builtin resolution (see
-    /// [`builtin_for_name`]) before yielding `NameLookup` so the host can supply
-    /// an external binding.
+    /// Try globals, builtins, module dunders and the prelude before asking the host.
     #[inline]
     fn load_global(&mut self, slot: u16) -> Result<Option<FrameExit>, RunError> {
         let value = self.globals[slot as usize].clone_with_heap(self);

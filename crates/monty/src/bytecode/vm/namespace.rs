@@ -341,8 +341,8 @@ impl<'h> VM<'h> {
     /// With slot globals the tail of the lookup is [`load_global`](Self::load_global)
     /// (or the callable variant under `NAME_CALLABLE`), so builtins, module
     /// dunders and the host `NameLookup` suspension behave exactly as for
-    /// compiled code. Dict globals see the dict and builtins only: CPython
-    /// resolves nothing else for `exec(src, {})`.
+    /// compiled code. Dict globals try the dict, builtins and the optional
+    /// prelude, without asking the host.
     pub(super) fn load_name(&mut self, slot: u16, name_id: StringId, flags: u8) -> RunResult<Option<FrameExit>> {
         let (globals, locals) = self.frame_namespace();
         let stringify = self.frame_stringifies_names();

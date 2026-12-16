@@ -554,7 +554,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
             |value| value.py_getattr(attr, vm),
             else {
                 match self {
-                    Self::Module(m) => Ok(m.py_getattr(attr, vm)),
+                    Self::Module(m) => m.py_getattr(attr, vm),
                     Self::Exception(e) => Ok(e.py_getattr(attr, vm)),
                     _ => Ok(None),
                 }

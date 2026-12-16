@@ -772,8 +772,24 @@ fn module_stub_names_are_validated() {
     assert_snapshot!(stub("a.1b").to_string(), @r#"module name "a.1b" is not a valid identifier"#);
     assert_snapshot!(stub("json").to_string(), @r#"module "json" is provided by the sandbox or its type checker and cannot be replaced"#);
     assert_eq!(ModuleStub::new("stripe", "x: int\n").unwrap().module(), "stripe");
+    for name in ["__builtins__", "__builtins__.tools"] {
+        assert_eq!(stub(name), ModuleStubError::ReservedName("__builtins__".to_owned()));
+    }
     // Only top-level names are reserved.
     assert_eq!(ModuleStub::new("stripe.json", "").unwrap().module(), "stripe.json");
+}
+
+#[test]
+fn the_prelude_survives_conflicting_script_and_stub_paths() {
+    let mut checker = TypeChecker::default();
+    checker.enable_prelude().unwrap();
+    let script = SourceFile::new("math.sqrt(9)", "main.py");
+    let conflict = SourceFile::new("x = 1", "pkg/../__builtins__.pyi");
+    for (source, stubs) in [(&conflict, None), (&script, Some(&conflict))] {
+        let err = checker.run(source, stubs, concise()).err().expect("reserved path");
+        assert!(err.contains("reserved for the sandbox prelude"), "{err}");
+    }
+    assert!(checker.run(&script, None, concise()).unwrap().is_none());
 }
 
 /// Missing ancestors become empty packages; submodule members stay separate from parent members.
@@ -891,4 +907,28 @@ PydanticSchemaGenerationError()
     main.py:5:1: error[missing-argument] No argument provided for required parameter `code` of `PydanticUserError.__init__`
     main.py:6:1: error[missing-argument] No argument provided for required parameter `message` of `PydanticSchemaGenerationError.__init__`
     ");
+}
+
+#[test]
+fn sandbox_prelude_exports() {
+    for enabled in [false, true] {
+        let mut checker = TypeChecker::default();
+        // Workers can resolve builtins before receiving the session configuration.
+        checker.warm_up().unwrap();
+        if enabled {
+            checker.enable_prelude().unwrap();
+        }
+        for (code, valid) in [
+            ("import builtins\nbuiltins.math.sqrt(4)", enabled),
+            ("from builtins import json\njson.loads('42')", enabled),
+            ("from builtins import *\ntextwrap.dedent('x')", enabled),
+            ("json.loads('42')", enabled),
+            ("import builtins\nbuiltins.math.sqrt('bad')", false),
+            ("unknown_name", false),
+        ] {
+            let file = SourceFile::new(code, "main.py");
+            let errors = checker.run(&file, None, concise()).unwrap();
+            assert_eq!(errors.is_none(), valid, "{code} enabled={enabled}");
+        }
+    }
 }

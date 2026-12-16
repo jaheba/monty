@@ -5,7 +5,8 @@ binary.
 There is nothing extra to install or configure.
 
 The checker follows the session's [sandbox prelude](limitations/modules.md#sandbox-prelude) setting.
-With the prelude enabled, ty can check `math.sqrt(9)` without an import and still report a misspelled attribute.
+With the prelude enabled, ty checks bare names such as `math.sqrt(9)`, attributes such as `builtins.math` after
+`import builtins`, and names imported with `from builtins import math` or `from builtins import *`.
 
 Type checking is optional and off by default.
 Turn it on per session:
@@ -174,7 +175,8 @@ A module name that is not an identifier, or that the sandbox provides itself (`j
 build), raises `ValueError` (throws in JavaScript), since an import of it never reaches the host.
 Hosts can supply modules such as `abc` and `enum` that the checker resolves but the runtime does not.
 The checker retains its own stubs and never requests host stubs for vendored typeshed modules, including `__future__`
-and `__main__`, or for `ty_extensions`.
+and `__main__`, or for `ty_extensions` and `__builtins__`.
+With the sandbox prelude enabled, the checker reserves `/__builtins__.pyi` for the module declarations.
 See [modules](limitations/modules.md#modules-the-type-checker-resolves-but-the-runtime-does-not).
 The runtime side of a host module is the entry's `module`; see
 [importing host modules](host-functions.md#importing-host-modules).

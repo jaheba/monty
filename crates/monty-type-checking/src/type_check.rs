@@ -19,7 +19,6 @@ use ruff_db::{
     files::{File, system_path_to_file},
     system::{DbWithTestSystem as _, DbWithWritableSystem as _, SystemPath, SystemPathBuf},
 };
-use ruff_python_stdlib::identifiers::is_identifier;
 use ruff_text_size::{TextRange, TextSize};
 use salsa::Setter as _;
 use ty_python_semantic::{Db as _, check_file_unwrap};
@@ -28,6 +27,9 @@ use crate::{
     db::{MemoryDb, SRC_ROOT},
     import_files::package_dir,
 };
+
+/// ty looks here for project-level builtins.
+const PRELUDE_PATH: &str = "/__builtins__.pyi";
 
 /// Snippet checked by [`TypeChecker::warm_up`].
 const WARM_UP_SOURCE: &str = include_str!("warm_up.py");
@@ -74,14 +76,15 @@ pub struct TypeChecker {
 impl TypeChecker {
     /// Teach ty about the sandbox's fallback names for the lifetime of this session.
     /// Project builtins, unlike imports prepended to the snippet, remain visible
-    /// after a shadowing global is deleted. Stub imports need explicit re-exports.
+    /// after a shadowing global is deleted. The packaged builtins.pyi also
+    /// re-exports these names for qualified access and explicit imports.
     pub fn enable_prelude(&mut self) -> Result<(), String> {
         if !self.prelude_enabled {
             let mut source = String::new();
             for name in PRELUDE_MODULES {
                 writeln!(source, "import {name} as {name}").map_err(to_string)?;
             }
-            self.write_root_file(&SystemPathBuf::from(SRC_ROOT).join("__builtins__.pyi"), &source)?;
+            self.write_root_file(&SystemPathBuf::from(PRELUDE_PATH), &source)?;
             self.prelude_enabled = true;
         }
         Ok(())
@@ -286,6 +289,9 @@ impl TypeChecker {
 
     /// Write a source file and invalidate cached queries for its path.
     fn write_root_file(&mut self, path: &SystemPathBuf, source: &str) -> Result<File, String> {
+        if self.prelude_enabled && SystemPath::absolute(path, SystemPath::new(SRC_ROOT)).as_str() == PRELUDE_PATH {
+            return Err(format!("path `{path}` is reserved for the sandbox prelude"));
+        }
         self.db.write_file(path, source).map_err(to_string)?;
         self.bump_revisions(path);
 
@@ -375,8 +381,7 @@ impl fmt::Display for TypeCheckingDiagnostics<'_> {
 
 /// Maps stubs to root-relative `.pyi` paths, creating empty ancestor packages as needed.
 /// For example, `a.b` produces `a/__init__.pyi` and `a/b.pyi`.
-/// Revalidates identifiers because deserialization bypasses `ModuleStub::new`; otherwise
-/// path components could otherwise write outside the virtual source root.
+/// Deserialization bypasses `ModuleStub::new`, so recheck names before writing files.
 fn stub_files(stubs: &[ModuleStub]) -> Result<Vec<(String, &str)>, String> {
     let mut files: Vec<(String, &str)> = Vec::new();
     let is_package = |module: &str| {
@@ -385,10 +390,8 @@ fn stub_files(stubs: &[ModuleStub]) -> Result<Vec<(String, &str)>, String> {
             .any(|stub| stub.module().starts_with(module) && stub.module()[module.len()..].starts_with('.'))
     };
     for stub in stubs {
+        ModuleStub::validate_module(stub.module()).map_err(to_string)?;
         let parts: Vec<&str> = stub.module().split('.').collect();
-        if parts.iter().any(|part| !is_identifier(part)) {
-            return Err(format!("invalid module name {:?}", stub.module()));
-        }
         for depth in 1..parts.len() {
             let ancestor = parts[..depth].join(".");
             if !stubs.iter().any(|other| other.module() == ancestor) {

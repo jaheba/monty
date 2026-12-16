@@ -90,6 +90,16 @@ impl Module {
         }
     }
 
+    /// Virtual exports belong only to the bundled builtins module.
+    pub(crate) fn prelude(&self, vm: &VM<'_>) -> &'static [&'static str] {
+        if matches!(self.name, ModuleName::Interned(id) if vm.interns.static_string(id) == Some(StaticStrings::Builtins))
+        {
+            vm.prelude()
+        } else {
+            &[]
+        }
+    }
+
     /// Returns the module's name.
     pub fn name_str<'a>(&'a self, interns: &'a Interns) -> &'a str {
         match &self.name {
@@ -217,13 +227,20 @@ impl<'h> HeapRead<'h, Module> {
     /// Returns the attribute value if found, or `None` if the attribute doesn't exist.
     /// For `Property` values, invokes the property getter rather than returning
     /// the Property itself - this implements Python's descriptor protocol.
-    pub fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<CallResult> {
-        let value = self.attr_value(attr.as_str(vm), vm)?;
+    pub fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        let name = attr.as_str(vm);
+        let Some(value) = self.attr_value(name, vm) else {
+            if !self.get(vm.heap).prelude(vm).contains(&name) {
+                return Ok(None);
+            }
+            let id = vm.interns.intern_runtime(name);
+            return vm.import_prelude(id).map(Some);
+        };
         // If the value is a Property, invoke its getter to compute the actual value
         if let Value::Property(prop) = value {
-            Some(prop.get())
+            Ok(Some(prop.get()))
         } else {
-            Some(CallResult::Value(value))
+            Ok(Some(CallResult::Value(value)))
         }
     }
 
@@ -243,6 +260,9 @@ impl<'h> HeapRead<'h, Module> {
                 let (args, vm) = args_guard.into_parts();
                 defer_drop!(value, vm);
                 vm.call_function(value, args)
+            }
+            None if self.get(vm.heap).prelude(vm).contains(&attr.as_str(vm)) => {
+                Err(ExcType::type_error("'module' object is not callable"))
             }
             None => Err(ExcType::attribute_error_module(
                 self.get(vm.heap).error_name(vm).ok(),
