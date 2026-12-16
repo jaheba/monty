@@ -18,6 +18,56 @@ def test_prelude_names(pool: Monty):
             session.feed_run('pathlib')
 
 
+def test_prelude_scopes(pool: Monty):
+    with pool.checkout() as session:
+        session.feed_run(
+            """
+def outer(offset):
+    def inner():
+        return statistics.mean([offset, offset + 2])
+    return inner
+
+class Config:
+    pattern = re.compile('a+')
+
+assert outer(5)() == 6
+assert Config.pattern.fullmatch('aaa')
+assert (lambda: json.loads('42'))() == 42
+assert [textwrap.dedent(line) for line in ['  a', ' b']] == ['a', 'b']
+"""
+        )
+
+
+def test_prelude_exec_globals(pool: Monty):
+    with pool.checkout() as session:
+        session.feed_run(
+            """
+ns = {}
+exec('def read(): return json', ns)
+assert ns['read']() is json
+assert 'json' not in ns
+ns['json'] = 42
+assert ns['read']() == 42
+del ns['json']
+assert ns['read']() is json
+"""
+        )
+
+
+def test_prelude_exception_handler(pool: Monty):
+    with pool.checkout() as session:
+        session.feed_run(
+            """
+try:
+    json.loads('[')
+except json.JSONDecodeError as exc:
+    assert isinstance(exc, ValueError)
+else:
+    raise AssertionError('expected invalid JSON')
+"""
+        )
+
+
 def test_prelude_vendored(pool: Monty):
     with pool.checkout() as session:
         assert session.feed_run("textwrap.dedent('  hello')") == snapshot('hello')

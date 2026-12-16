@@ -29,8 +29,8 @@ use monty_fs::{MountCallOutcome, MountMode, MountTable, OverlayState};
 use monty_type_checking::{SourceFile, TypeCheckContext, TypeChecker, resolve_import_files};
 use monty_types::{
     CallArgs, CompileOptions, DEFAULT_MAX_SUSPENSIONS, ExcType, ExtFunctionResult, ImportArgs, ModuleFile,
-    MontyException, MontyObject, NameLookupResult, OsFunctionCall, OsPolicy, PrintWriter, ResourceLimits,
-    ResourceTracker, SOURCE_SCAN_THRESHOLD, SleepMode, TypeCheckingConfig, find_module_file, find_module_type_file,
+    MontyException, MontyObject, NameLookupResult, OsFunctionCall, OsPolicy, PrintWriter, ResourceTracker,
+    SOURCE_SCAN_THRESHOLD, SleepMode, TypeCheckingConfig, find_module_file, find_module_type_file,
     memory_limit_with_headroom, validate_cwd,
 };
 use rustyline::{DefaultEditor, error::ReadlineError};
@@ -143,15 +143,20 @@ fn run_cli(cli: Cli) -> ExitCode {
         }
     };
 
+    let tracker = ResourceTracker::new(limits);
+    let options = CompileOptions {
+        prelude: cli.prelude,
+        ..CompileOptions::default()
+    };
     if let Some(cmd) = cli.command {
         if cli.file.is_some() {
             eprintln!("{BOLD_RED}error{BOLD_RED:#}: cannot specify both -c and a file");
             return ExitCode::FAILURE;
         }
         return if cli.interactive {
-            dispatch_repl("<string>", &cmd, limits, host, &cwd)
+            run_repl("<string>", &cmd, tracker, host, &cwd, options)
         } else {
-            dispatch_script("<string>", cmd, type_check, limits, host, &cwd)
+            run_script("<string>", cmd, type_check, tracker, host, &cwd, options)
         };
     }
 
@@ -164,13 +169,13 @@ fn run_cli(cli: Cli) -> ExitCode {
             }
         };
         return if cli.interactive {
-            dispatch_repl(file_path, &code, limits, host, &cwd)
+            run_repl(file_path, &code, tracker, host, &cwd, options)
         } else {
-            dispatch_script(file_path, code, type_check, limits, host, &cwd)
+            run_script(file_path, code, type_check, tracker, host, &cwd, options)
         };
     }
 
-    dispatch_repl("repl.py", "", limits, host, &cwd)
+    run_repl("repl.py", "", tracker, host, &cwd, options)
 }
 
 /// Resolves the sandbox working directory: `--cwd`, else the first `--mount`
@@ -180,23 +185,6 @@ fn sandbox_cwd(cwd: Option<&str>, first_mount: Option<String>) -> Result<String,
         Some(cwd) => validate_cwd(cwd).map_err(|message| format!("--{message}")),
         None => Ok(first_mount.unwrap_or_else(|| "/".to_owned())),
     }
-}
-
-/// Builds the tracker from the CLI resource limits and runs the script.
-fn dispatch_script(
-    file_path: &str,
-    code: String,
-    type_check: Option<TypeCheckingConfig>,
-    limits: ResourceLimits,
-    host: HostOs,
-    cwd: &str,
-) -> ExitCode {
-    run_script(file_path, code, type_check, ResourceTracker::new(limits), host, cwd)
-}
-
-/// REPL analog of [`dispatch_script`].
-fn dispatch_repl(file_path: &str, code: &str, limits: ResourceLimits, host: HostOs, cwd: &str) -> ExitCode {
-    run_repl(file_path, code, ResourceTracker::new(limits), host, cwd)
 }
 
 /// Executes a Python file in one-shot CLI mode.
@@ -215,6 +203,7 @@ fn run_script(
     tracker: ResourceTracker,
     mut host: HostOs,
     cwd: &str,
+    options: CompileOptions,
 ) -> ExitCode {
     // ty recurses through the AST unguarded, so a source nested too deeply is rejected before it.
     if let Some(config) = type_check {
@@ -231,6 +220,12 @@ fn run_script(
             }
         };
         let mut checker = TypeChecker::default();
+        if options.prelude
+            && let Err(err) = checker.enable_prelude()
+        {
+            eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
+            return ExitCode::FAILURE;
+        }
         let checked = checker.run_with_imports(
             &SourceFile::new(&code, file_path),
             &TypeCheckContext::default(),
@@ -260,7 +255,7 @@ fn run_script(
     let input_names = vec![];
     let inputs = vec![];
 
-    let mut runner = match MontyRun::new(code, file_path, input_names, CompileOptions::default()) {
+    let mut runner = match MontyRun::new(code, file_path, input_names, options) {
         Ok(ex) => ex.with_os_policy(host.os_policy()),
         Err(err) => {
             eprintln!("{BOLD_RED}error{BOLD_RED:#}:\n{err}");
@@ -336,9 +331,16 @@ fn run_script(
 ///
 /// Returns `ExitCode::SUCCESS` on EOF or `exit`, and `ExitCode::FAILURE` on
 /// initialization or I/O errors.
-fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: HostOs, cwd: &str) -> ExitCode {
+fn run_repl(
+    file_path: &str,
+    code: &str,
+    tracker: ResourceTracker,
+    mut host: HostOs,
+    cwd: &str,
+    options: CompileOptions,
+) -> ExitCode {
     let mut suspensions = SuspensionBudget::new(&tracker);
-    let mut repl = MontyRepl::new(file_path, tracker, CompileOptions::default()).with_os_policy(host.os_policy());
+    let mut repl = MontyRepl::new(file_path, tracker, options).with_os_policy(host.os_policy());
     repl.set_cwd(cwd);
     let mut repl = Some(repl);
 

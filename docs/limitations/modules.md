@@ -25,7 +25,8 @@ Deleting that global reveals the module again. Local variables keep Python's usu
 The fallback takes precedence over a host name lookup and adds no attributes to the `builtins` module.
 
 Set `prelude=False` on Python checkout, `prelude: false` in JavaScript checkout options or `ReplConfig::prelude` to
-`false` in Rust to require explicit imports. The in-process interpreter defaults to explicit imports.
+`false` in Rust to require explicit imports. The in-process interpreter and CLI default to explicit imports.
+Use `monty --prelude` to enable the same fallback on the command line.
 Restoring a session keeps its saved setting. Older dumps and clients that omit the setting have no prelude.
 Workers predating the option ignore it.
 

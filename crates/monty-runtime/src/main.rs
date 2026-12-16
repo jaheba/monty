@@ -29,6 +29,10 @@ pub(crate) struct Cli {
     #[arg(short = 'i', long = "interactive")]
     interactive: bool,
 
+    /// Load common standard library modules such as json and math on first use.
+    #[arg(long)]
+    prelude: bool,
+
     /// Run the type checker before executing.
     #[arg(short = 't', long = "type-check")]
     type_check: bool,
@@ -139,6 +143,8 @@ impl Cli {
             Some("-c")
         } else if self.file.is_some() {
             Some("a file argument")
+        } else if self.prelude {
+            Some("--prelude")
         } else if self.type_check {
             Some("--type-check")
         } else if !self.mounts.is_empty() {

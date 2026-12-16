@@ -25,6 +25,7 @@ hello world
 | Flag                    | Meaning                                                                                                                                    |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | `-i`, `--interactive`   | Run the file or `-c` program, then drop into a REPL, like `python -i`                                                                      |
+| `--prelude`             | Enable the [sandbox prelude](limitations/modules.md#sandbox-prelude) for files, commands and the REPL (off by default)                     |
 | `-t`, `--type-check`    | [Type check](type-checking.md) before executing                                                                                            |
 | `--type-check-format`   | Diagnostic format: `full` (default), `concise`, `json`, `github` and the other ty formats                                                  |
 | `-m`, `--mount`         | Mount a host directory into the sandbox (see below)                                                                                        |

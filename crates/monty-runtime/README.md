@@ -33,6 +33,7 @@ monty --help
 - `monty -c "<code>"` — run a program passed as a string (like `python -c`)
 - `-i` / `--interactive` — run the file or `-c` program in a REPL session
   (like `python -i`)
+- `--prelude` — load common standard library modules such as `math` and `json` on first use (off by default)
 - `-t` / `--type-check` — type check (powered by [ty](https://docs.astral.sh/ty/)), including types from mounted modules
   before executing
 - `--type-check-format` — diagnostic format: `full` (default), `concise`,
