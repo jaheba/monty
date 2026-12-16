@@ -68,7 +68,7 @@ pub struct TypeCheckContext<'a> {
 pub struct TypeChecker {
     db: MemoryDb,
     next_revision: u128,
-    prelude_enabled: bool,
+    prelude_file: Option<File>,
     /// Paths of file dependencies installed for the previous check.
     import_paths: Vec<SystemPathBuf>,
 }
@@ -79,13 +79,12 @@ impl TypeChecker {
     /// after a shadowing global is deleted. The packaged builtins.pyi also
     /// re-exports these names for qualified access and explicit imports.
     pub fn enable_prelude(&mut self) -> Result<(), String> {
-        if !self.prelude_enabled {
+        if self.prelude_file.is_none() {
             let mut source = String::new();
             for name in PRELUDE_MODULES {
                 writeln!(source, "import {name} as {name}").map_err(to_string)?;
             }
-            self.write_root_file(&SystemPathBuf::from(PRELUDE_PATH), &source)?;
-            self.prelude_enabled = true;
+            self.prelude_file = Some(self.write_root_file(&SystemPathBuf::from(PRELUDE_PATH), &source)?);
         }
         Ok(())
     }
@@ -289,7 +288,10 @@ impl TypeChecker {
 
     /// Write a source file and invalidate cached queries for its path.
     fn write_root_file(&mut self, path: &SystemPathBuf, source: &str) -> Result<File, String> {
-        if self.prelude_enabled && SystemPath::absolute(path, SystemPath::new(SRC_ROOT)).as_str() == PRELUDE_PATH {
+        // Compare file identities so aliases and native path separators agree on every platform.
+        if let Some(prelude) = self.prelude_file
+            && self.db.files().try_system(&self.db, path) == Some(prelude)
+        {
             return Err(format!("path `{path}` is reserved for the sandbox prelude"));
         }
         self.db.write_file(path, source).map_err(to_string)?;

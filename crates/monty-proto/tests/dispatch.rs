@@ -1075,7 +1075,7 @@ fn omitted_prelude_requires_explicit_imports() {
     let mut worker = Worker::default();
     configure(&mut worker, true);
     let (_, event) = feed(&mut worker, "math.sqrt(4)");
-    assert!(expect_typing_error(event).contains("math"));
+    insta::assert_snapshot!(expect_typing_error(event), @"main.py:1:1: error[unresolved-reference] Name `math` used when not defined");
     let (_, event) = feed(&mut worker, "import math\nmath.sqrt(4)");
     assert!(matches!(event, pb::worker_event::Kind::Complete(_)), "{event:?}");
 }

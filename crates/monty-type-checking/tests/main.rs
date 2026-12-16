@@ -784,12 +784,13 @@ fn the_prelude_survives_conflicting_script_and_stub_paths() {
     let mut checker = TypeChecker::default();
     checker.enable_prelude().unwrap();
     let script = SourceFile::new("math.sqrt(9)", "main.py");
-    let conflict = SourceFile::new("x = 1", "pkg/../__builtins__.pyi");
-    for (source, stubs) in [(&conflict, None), (&script, Some(&conflict))] {
-        let err = checker.run(source, stubs, concise()).err().expect("reserved path");
-        assert!(err.contains("reserved for the sandbox prelude"), "{err}");
+    for path in ["__builtins__.pyi", "./__builtins__.pyi", "pkg/../__builtins__.pyi"] {
+        let conflict = SourceFile::new("x = 1", path);
+        for (source, stubs) in [(&conflict, None), (&script, Some(&conflict))] {
+            let err = checker.run(source, stubs, concise()).err().expect("reserved path");
+            assert!(err.contains("reserved for the sandbox prelude"), "{err}");
+        }
     }
-    checker.enable_prelude().unwrap();
     assert!(checker.run(&script, None, concise()).unwrap().is_none());
 }
 
