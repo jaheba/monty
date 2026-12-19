@@ -267,9 +267,9 @@ struct PreparedComprehension {
     /// Prepared generator clauses in source order.
     generators: Vec<Comprehension>,
     /// Prepared list/set element, absent for dict comprehensions.
-    elt: Option<ExprLoc>,
+    elt: Option<Box<ExprLoc>>,
     /// Prepared dict key and value, absent for list/set comprehensions.
-    key_value: Option<(ExprLoc, ExprLoc)>,
+    key_value: Option<(Box<ExprLoc>, Box<ExprLoc>)>,
     /// Captured lexical target slots in allocation order.
     captured_slots: Vec<u16>,
 }
@@ -1171,6 +1171,12 @@ impl<'i, 'g> Prepare<'i, 'g> {
         Ok(ExceptHandler { exc_type, name, body })
     }
 
+    /// Reuse the parser's allocation when preparing a boxed child expression.
+    fn prepare_boxed_expression(&mut self, mut expr: Box<ExprLoc>) -> Result<Box<ExprLoc>, ParseError> {
+        *expr = self.prepare_expression(*expr)?;
+        Ok(expr)
+    }
+
     /// Prepares an expression by resolving names, transforming calls, and applying optimizations.
     ///
     /// Key transformations performed:
@@ -1188,17 +1194,17 @@ impl<'i, 'g> Prepare<'i, 'g> {
             Expr::Builtin(callable) => Expr::Builtin(callable),
             Expr::Name(name) => self.resolve_name_or_builtin(name)?,
             Expr::Op { left, op, right } => Expr::Op {
-                left: Box::new(self.prepare_expression(*left)?),
+                left: self.prepare_boxed_expression(left)?,
                 op,
-                right: Box::new(self.prepare_expression(*right)?),
+                right: self.prepare_boxed_expression(right)?,
             },
             Expr::CmpOp { left, op, right } => Expr::CmpOp {
-                left: Box::new(self.prepare_expression(*left)?),
+                left: self.prepare_boxed_expression(left)?,
                 op,
-                right: Box::new(self.prepare_expression(*right)?),
+                right: self.prepare_boxed_expression(right)?,
             },
             Expr::ChainCmp { left, comparisons } => Expr::ChainCmp {
-                left: Box::new(self.prepare_expression(*left)?),
+                left: self.prepare_boxed_expression(left)?,
                 comparisons: comparisons
                     .into_iter()
                     .map(|(op, expr)| Ok((op, self.prepare_expression(expr)?)))
@@ -1221,19 +1227,19 @@ impl<'i, 'g> Prepare<'i, 'g> {
             }
             Expr::AttrCall { object, attr, mut args } => {
                 // Prepare the object expression (supports chained access like a.b.c.method())
-                let object = Box::new(self.prepare_expression(*object)?);
+                let object = self.prepare_boxed_expression(object)?;
                 args.prepare_args(|expr| self.prepare_expression(expr))?;
                 Expr::AttrCall { object, attr, args }
             }
             Expr::IndirectCall { callable, mut args } => {
                 // Prepare the callable expression (e.g., lambda or any expression returning a callable)
-                let callable = Box::new(self.prepare_expression(*callable)?);
+                let callable = self.prepare_boxed_expression(callable)?;
                 args.prepare_args(|expr| self.prepare_expression(expr))?;
                 Expr::IndirectCall { callable, args }
             }
             Expr::AttrGet { object, attr } => {
                 // Prepare the object expression (supports chained access like a.b.c)
-                let object = Box::new(self.prepare_expression(*object)?);
+                let object = self.prepare_boxed_expression(object)?;
                 Expr::AttrGet { object, attr }
             }
             Expr::List(elements) => {
@@ -1251,8 +1257,8 @@ impl<'i, 'g> Prepare<'i, 'g> {
                 Expr::Tuple(items)
             }
             Expr::Subscript { object, index } => Expr::Subscript {
-                object: Box::new(self.prepare_expression(*object)?),
-                index: Box::new(self.prepare_expression(*index)?),
+                object: self.prepare_boxed_expression(object)?,
+                index: self.prepare_boxed_expression(index)?,
             },
             Expr::Dict(dict_items) => {
                 let prepared = dict_items
@@ -1273,10 +1279,10 @@ impl<'i, 'g> Prepare<'i, 'g> {
                     .collect::<Result<_, ParseError>>()?;
                 Expr::Set(items)
             }
-            Expr::Not(operand) => Expr::Not(Box::new(self.prepare_expression(*operand)?)),
-            Expr::UnaryMinus(operand) => Expr::UnaryMinus(Box::new(self.prepare_expression(*operand)?)),
-            Expr::UnaryPlus(operand) => Expr::UnaryPlus(Box::new(self.prepare_expression(*operand)?)),
-            Expr::UnaryInvert(operand) => Expr::UnaryInvert(Box::new(self.prepare_expression(*operand)?)),
+            Expr::Not(operand) => Expr::Not(self.prepare_boxed_expression(operand)?),
+            Expr::UnaryMinus(operand) => Expr::UnaryMinus(self.prepare_boxed_expression(operand)?),
+            Expr::UnaryPlus(operand) => Expr::UnaryPlus(self.prepare_boxed_expression(operand)?),
+            Expr::UnaryInvert(operand) => Expr::UnaryInvert(self.prepare_boxed_expression(operand)?),
             Expr::FString(parts) => {
                 let prepared_parts = parts
                     .into_iter()
@@ -1285,22 +1291,22 @@ impl<'i, 'g> Prepare<'i, 'g> {
                 Expr::FString(prepared_parts)
             }
             Expr::IfElse { test, body, orelse } => Expr::IfElse {
-                test: Box::new(self.prepare_expression(*test)?),
-                body: Box::new(self.prepare_expression(*body)?),
-                orelse: Box::new(self.prepare_expression(*orelse)?),
+                test: self.prepare_boxed_expression(test)?,
+                body: self.prepare_boxed_expression(body)?,
+                orelse: self.prepare_boxed_expression(orelse)?,
             },
             Expr::ListComp { elt, generators, .. } => {
-                let prepared = self.prepare_comprehension(generators, Some(*elt), None)?;
+                let prepared = self.prepare_comprehension(generators, Some(elt), None)?;
                 Expr::ListComp {
-                    elt: Box::new(prepared.elt.expect("list comp must have elt")),
+                    elt: prepared.elt.expect("list comp must have elt"),
                     generators: prepared.generators,
                     captured_slots: prepared.captured_slots,
                 }
             }
             Expr::SetComp { elt, generators, .. } => {
-                let prepared = self.prepare_comprehension(generators, Some(*elt), None)?;
+                let prepared = self.prepare_comprehension(generators, Some(elt), None)?;
                 Expr::SetComp {
-                    elt: Box::new(prepared.elt.expect("set comp must have elt")),
+                    elt: prepared.elt.expect("set comp must have elt"),
                     generators: prepared.generators,
                     captured_slots: prepared.captured_slots,
                 }
@@ -1308,11 +1314,11 @@ impl<'i, 'g> Prepare<'i, 'g> {
             Expr::DictComp {
                 key, value, generators, ..
             } => {
-                let prepared = self.prepare_comprehension(generators, None, Some((*key, *value)))?;
+                let prepared = self.prepare_comprehension(generators, None, Some((key, value)))?;
                 let (key, value) = prepared.key_value.expect("dict comp must have key/value");
                 Expr::DictComp {
-                    key: Box::new(key),
-                    value: Box::new(value),
+                    key,
+                    value,
                     generators: prepared.generators,
                     captured_slots: prepared.captured_slots,
                 }
@@ -1346,12 +1352,12 @@ impl<'i, 'g> Prepare<'i, 'g> {
                 unreachable!("Expr::Lambda should not exist before prepare phase")
             }
             Expr::Slice { lower, upper, step } => Expr::Slice {
-                lower: lower.map(|e| self.prepare_expression(*e)).transpose()?.map(Box::new),
-                upper: upper.map(|e| self.prepare_expression(*e)).transpose()?.map(Box::new),
-                step: step.map(|e| self.prepare_expression(*e)).transpose()?.map(Box::new),
+                lower: lower.map(|e| self.prepare_boxed_expression(e)).transpose()?,
+                upper: upper.map(|e| self.prepare_boxed_expression(e)).transpose()?,
+                step: step.map(|e| self.prepare_boxed_expression(e)).transpose()?,
             },
             Expr::Named { target, value } => {
-                let value = Box::new(self.prepare_expression(*value)?);
+                let value = self.prepare_boxed_expression(value)?;
                 // Register the target as assigned in this scope
                 self.names_assigned_in_order.insert(target.name_id);
                 // Walrus binds in the enclosing scope (PEP 572), NOT in the
@@ -1363,9 +1369,9 @@ impl<'i, 'g> Prepare<'i, 'g> {
                     value,
                 }
             }
-            Expr::Await(value) => Expr::Await(Box::new(self.prepare_expression(*value)?)),
-            Expr::Yield(value) => Expr::Yield(Box::new(self.prepare_expression(*value)?)),
-            Expr::YieldFrom(value) => Expr::YieldFrom(Box::new(self.prepare_expression(*value)?)),
+            Expr::Await(value) => Expr::Await(self.prepare_boxed_expression(value)?),
+            Expr::Yield(value) => Expr::Yield(self.prepare_boxed_expression(value)?),
+            Expr::YieldFrom(value) => Expr::YieldFrom(self.prepare_boxed_expression(value)?),
         };
 
         Ok(ExprLoc { position, expr })
@@ -1456,8 +1462,8 @@ impl<'i, 'g> Prepare<'i, 'g> {
     fn prepare_comprehension(
         &mut self,
         generators: Vec<Comprehension>,
-        elt: Option<ExprLoc>,
-        key_value: Option<(ExprLoc, ExprLoc)>,
+        elt: Option<Box<ExprLoc>>,
+        key_value: Option<(Box<ExprLoc>, Box<ExprLoc>)>,
     ) -> Result<PreparedComprehension, ParseError> {
         // Per PEP 572, walrus operators inside comprehensions bind in the ENCLOSING scope.
         // Pre-register walrus targets so they exist in the enclosing namespace BEFORE the
@@ -1561,11 +1567,11 @@ impl<'i, 'g> Prepare<'i, 'g> {
         // Prepare the element / key-value expression(s) in the same comp scope
         // so they too see the comp targets.
         let prepared_elt = match elt {
-            Some(e) => Some(self.prepare_expression(e)?),
+            Some(e) => Some(self.prepare_boxed_expression(e)?),
             None => None,
         };
         let prepared_key_value = match key_value {
-            Some((k, v)) => Some((self.prepare_expression(k)?, self.prepare_expression(v)?)),
+            Some((k, v)) => Some((self.prepare_boxed_expression(k)?, self.prepare_boxed_expression(v)?)),
             None => None,
         };
         self.skip_class_scope = saved_skip_class_scope;
@@ -1788,7 +1794,7 @@ impl<'i, 'g> Prepare<'i, 'g> {
             }
             UnpackTarget::Starred(inner) => Ok(UnpackTarget::Starred(Box::new(self.prepare_unpack_target(*inner)?))),
             UnpackTarget::Attr { object, attr, position } => Ok(UnpackTarget::Attr {
-                object: Box::new(self.prepare_expression(*object)?),
+                object: self.prepare_boxed_expression(object)?,
                 attr,
                 position,
             }),
@@ -1797,8 +1803,8 @@ impl<'i, 'g> Prepare<'i, 'g> {
                 index,
                 position,
             } => Ok(UnpackTarget::Subscript {
-                container: Box::new(self.prepare_expression(*container)?),
-                index: Box::new(self.prepare_expression(*index)?),
+                container: self.prepare_boxed_expression(container)?,
+                index: self.prepare_boxed_expression(index)?,
                 position,
             }),
             UnpackTarget::Tuple { targets, position } => {
@@ -2780,7 +2786,7 @@ impl<'i, 'g> Prepare<'i, 'g> {
                 format_spec,
                 debug_prefix,
             } => {
-                let prepared_expr = Box::new(self.prepare_expression(*expr)?);
+                let prepared_expr = self.prepare_boxed_expression(expr)?;
                 let prepared_spec = match format_spec {
                     Some(FormatSpec::Static(s)) => Some(FormatSpec::Static(s)),
                     Some(FormatSpec::Dynamic(parts)) => {

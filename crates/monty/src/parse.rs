@@ -2524,14 +2524,26 @@ impl<'a, 'i> Parser<'a, 'i> {
     }
 
     /// Parses function call args for the simple case (at most one * and one **).
-    ///
-    /// Returns `ArgExprs::new_with_var_kwargs(...)` as before, preserving the
-    /// fast path for the vast majority of function calls.
     fn parse_simple_call_args(
         &mut self,
-        args: impl IntoIterator<Item = AstExpr>,
+        args: impl IntoIterator<Item = AstExpr> + AsRef<[AstExpr]>,
         keywords_vec: Vec<Keyword>,
     ) -> Result<ArgExprs, ParseError> {
+        // Simple calls can only have a starred argument in the last position.
+        // Build the inline variants directly instead of collecting a temporary Vec.
+        let positional = args.as_ref();
+        if keywords_vec.is_empty() && positional.len() <= 2 && !matches!(positional.last(), Some(AstExpr::Starred(_))) {
+            let mut args = args.into_iter();
+            let Some(first) = args.next() else {
+                return Ok(ArgExprs::Empty);
+            };
+            let first = self.parse_expression(first)?;
+            return match args.next() {
+                Some(second) => Ok(ArgExprs::Two(first, self.parse_expression(second)?)),
+                None => Ok(ArgExprs::One(first)),
+            };
+        }
+
         let mut positional_args = Vec::new();
         let mut var_args_expr: Option<ExprLoc> = None;
 
