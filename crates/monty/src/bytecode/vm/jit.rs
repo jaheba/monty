@@ -13,6 +13,7 @@ use smallvec::{SmallVec, smallvec};
 use super::{VM, call::CallResult};
 use crate::{
     builtins::Builtins,
+    bytecode::Opcode,
     heap::{HeapData, HeapId, HeapReadOutput},
     intern::FunctionId,
     jit::{
@@ -47,10 +48,62 @@ impl VM<'_> {
         }
     }
 
+    /// Run a guarded terminal mutation plan or a read-only recursive method after binding arguments.
+    pub(super) fn try_specialized(&mut self, id: FunctionId) {
+        let code = self.current_frame.code;
+        let Some(region) = code.jit_entry() else { return };
+        let hot = region.recursive_hot();
+        let f = self.interns.get_function(id);
+        if (hot || f.code.bytecode().first() == Some(&(Opcode::LoadGlobalCallable as u8)))
+            && let Some(plan) = region.mutation.get_or_init(|| jit::mutation::plan(f, self.interns))
+        {
+            let base = self.current_frame.stack_base();
+            if let Some(frame) = plan.run(self, &self.stack[base..], |program| {
+                jit::compile(&Request {
+                    code,
+                    header: 0,
+                    kind: Kind::Function(id),
+                    interns: self.interns,
+                    iterator: Iterating::Other,
+                    observe: &|query| self.observe(query),
+                    helpers: &HELPERS,
+                    mutation: Some(program),
+                })
+            }) {
+                frame.commit(self);
+                self.current_frame.ip = plan.resume;
+                self.dispatch_countdown = 1;
+            }
+            return;
+        }
+        if !hot {
+            return;
+        }
+        let Some(kernel) = region
+            .recursive
+            .get_or_init(|| jit::readonly::compile(self.interns.get_function(id), self.interns))
+        else {
+            return;
+        };
+        let base = self.current_frame.stack_base();
+        if let Some([a, b]) = kernel.run(self, id, &self.stack[base..], self.recursion_depth) {
+            self.push(Tuple::two([a, b], self.heap));
+            self.current_frame.ip = kernel.resume;
+            self.dispatch_countdown = 1;
+        }
+    }
+
     /// Runs the function whose frame was just pushed natively when it is hot and its arguments
     /// pass the guards, leaving the frame at a `ReturnValue` with the result on the stack.
     #[inline]
     pub(super) fn try_native_call(&mut self, function: FunctionId) {
+        let bytes = self.current_frame.code.bytecode();
+        if bytes.contains(&(Opcode::StoreSubscr as u8)) || bytes.contains(&(Opcode::StoreAttr as u8)) {
+            self.try_specialized(function);
+            if self.current_frame.ip != 0 {
+                return;
+            }
+        }
         if let Some(region) = self.current_frame.code.jit_entry()
             && region.is_hot()
         {
@@ -72,6 +125,7 @@ impl VM<'_> {
         }
         let compile = || {
             jit::compile(&Request {
+                mutation: None,
                 code,
                 header,
                 kind,
@@ -301,7 +355,7 @@ impl VM<'_> {
     }
 
     /// Copies the native code's inputs into `scratch`; `false` when a slot fails its guard.
-    fn fill_scratch(&self, compiled: &Compiled, scratch: &mut [i64]) -> bool {
+    pub(crate) fn fill_scratch(&self, compiled: &Compiled, scratch: &mut [i64]) -> bool {
         scratch[Compiled::FUEL] = FUEL;
         scratch[Compiled::POLL_FUEL] = POLL_INTERVAL;
         let tracker: &ResourceTracker = self.heap.tracker();

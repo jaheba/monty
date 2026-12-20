@@ -1,3 +1,5 @@
+#[cfg(feature = "jit")]
+use std::cell::Cell;
 use std::{
     collections::hash_map::DefaultHasher,
     fmt::Write,
@@ -563,6 +565,32 @@ impl Dict {
         }
     }
 
+    #[cfg(feature = "jit")]
+    pub(crate) fn jit_replace(&mut self, index: usize, value: Value) {
+        let slot = &mut self.table.jit_entry_mut(index).value;
+        assert!(matches!(slot, Value::Float(_) | Value::Int(0)));
+        assert!(matches!(value, Value::Float(_) | Value::Int(0)));
+        *slot = value;
+    }
+
+    /// A cached ordinal is only a hint. Check the actual key on every native read.
+    #[cfg(feature = "jit")]
+    pub(crate) fn jit_field(&self, name: StringId, hint: &Cell<usize>) -> Option<&Value> {
+        let matches = |entry: &DictEntry| matches!(entry.key, Value::InternString(id) if id == name);
+        if let Some(entry) = self.table.get_live(hint.get()).filter(|e| matches(e)) {
+            return Some(&entry.value);
+        }
+        // Only small, dense instance namespaces are candidates.
+        for i in 0..self.len().min(32) {
+            let entry = self.table.get_live(i)?;
+            if matches(entry) {
+                hint.set(i);
+                return Some(&entry.value);
+            }
+        }
+        None
+    }
+
     /// The value of the first entry, which the JIT takes as a hint of the dict's value type.
     #[cfg(feature = "jit")]
     pub(crate) fn first_value(&self) -> Option<&Value> {
@@ -579,6 +607,11 @@ impl Dict {
         key_str.hash(&mut hasher);
         let hash = hasher.finish();
 
+        self.get_by_str_hash(key_str, hash, heap, interns)
+    }
+
+    /// The caller can reuse a precomputed attribute hash during read-only traversal.
+    pub(crate) fn get_by_str_hash(&self, key_str: &str, hash: u64, heap: &Heap, interns: &Interns) -> Option<&Value> {
         self.table
             .find(hash, |entry| json_key_equals_str(&entry.key, key_str, heap, interns))
             .map(|slot| &self.table.entry(&slot).value)

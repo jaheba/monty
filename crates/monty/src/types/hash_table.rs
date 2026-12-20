@@ -315,8 +315,14 @@ impl<E: TableEntry> PyHashTable<E> {
     /// The live entry at `slot`, or `None` if the slot is out of range or was
     /// tombstoned by a deletion since the index was taken.
     #[inline]
-    fn get_live(&self, slot: usize) -> Option<&E> {
+    pub(super) fn get_live(&self, slot: usize) -> Option<&E> {
         self.entries.get(slot).filter(|entry| entry.is_live())
+    }
+
+    /// Numeric JIT writes keep both the key and the table layout unchanged.
+    #[cfg(feature = "jit")]
+    pub(super) fn jit_entry_mut(&mut self, slot: usize) -> &mut E {
+        &mut self.entries[slot]
     }
 
     /// The first live slot at or after `from`.

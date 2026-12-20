@@ -161,6 +161,14 @@ impl List {
         SequenceItems::from_slice(&self.items)
     }
 
+    #[cfg(feature = "jit")]
+    pub(crate) fn jit_replace(&mut self, index: usize, value: Value) {
+        let slot = &mut self.items[index];
+        assert!(matches!(slot, Value::Float(_) | Value::Int(0)));
+        assert!(matches!(value, Value::Float(_) | Value::Int(0)));
+        *slot = value;
+    }
+
     pub(crate) fn swap(&mut self, i: usize, j: usize) {
         self.items.swap(i, j);
     }

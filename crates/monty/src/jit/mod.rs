@@ -22,6 +22,8 @@
 //! a whole string that came from a variable or container, and copies any other string into a
 //! new `str`. Other strings fail the entry guard and run in the interpreter.
 
+pub(crate) mod mutation;
+pub(crate) mod readonly;
 mod translate;
 
 use std::{
@@ -134,6 +136,7 @@ impl fmt::Debug for Regions {
 /// `Code` is shared between runner clones, hence the atomics and the lock.
 #[derive(Default)]
 pub(crate) struct Region {
+    pub(crate) mutation: OnceLock<Option<mutation::Plan>>,
     /// `TryNative` executions so far, saturating at the threshold; [`DISABLED`] once given up.
     hits: AtomicU32,
     /// Consecutive native entries that completed no iteration.
@@ -141,6 +144,8 @@ pub(crate) struct Region {
     /// Entries refused because a live value had the wrong type, for the current version.
     guard_failures: AtomicU32,
     state: Mutex<RegionState>,
+    pub(crate) recursive: OnceLock<Option<readonly::Kernel>>,
+    recursive_hits: AtomicU32,
 }
 
 #[derive(Default)]
@@ -151,6 +156,17 @@ struct RegionState {
 }
 
 impl Region {
+    /// The binder and exact call paths can reach the same function independently.
+    pub(crate) fn recursive_hot(&self) -> bool {
+        let n = self.recursive_hits.load(Ordering::Relaxed);
+        if n < hot_threshold() {
+            self.recursive_hits.store(n + 1, Ordering::Relaxed);
+            false
+        } else {
+            true
+        }
+    }
+
     /// Counts one execution of the loop header or function entry and reports whether the VM
     /// should call `run_native`: once early, to probe the bytecode, then every time once hot.
     #[inline]

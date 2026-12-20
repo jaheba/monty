@@ -1323,6 +1323,8 @@ impl<'h> VM<'h> {
         this.namespace_scratch = namespace;
         let (frame_namespace, this) = frame_namespace_guard.into_parts();
 
+        #[cfg(feature = "jit")]
+        let try_specialized = frame_namespace.is_none() && namespace_size >= 2;
         let exc_stack_base = this.exception_stack.len();
         this.push_frame(CallFrame::new_function(
             &func.code,
@@ -1333,6 +1335,10 @@ impl<'h> VM<'h> {
             call_offset,
             frame_namespace,
         ))?;
+        #[cfg(feature = "jit")]
+        if try_specialized {
+            this.try_specialized(func_id);
+        }
 
         Ok(CallResult::FramePushed)
     }

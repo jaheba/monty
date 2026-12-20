@@ -205,6 +205,7 @@ pub(crate) enum Kind {
 
 /// Everything a compile needs from the VM.
 pub(crate) struct Request<'a> {
+    pub mutation: Option<&'a super::mutation::Program>,
     pub code: &'a Code,
     /// Offset of the `TryNative` instruction.
     pub header: usize,
@@ -332,6 +333,7 @@ fn address_of<T>(pointer: *const T) -> i64 {
 /// value, a flag that is non-zero when native code assigned a slot that is not live-in, and
 /// the length of a string value.
 pub(crate) struct Compiled {
+    numeric_words: usize,
     func: unsafe extern "C" fn(*mut i64) -> i64,
     pub slots: Vec<SlotInfo>,
     pub exits: Vec<Exit>,
@@ -392,7 +394,7 @@ impl Compiled {
 
     /// Words of scratch memory the native code reads and writes.
     pub(crate) fn scratch_len(&self) -> usize {
-        Self::SLOTS + 3 * self.slots.len()
+        (Self::SLOTS + 3 * self.slots.len()).max(self.numeric_words)
     }
 
     /// Index of the value of `slots[index]`. The next word is its flag, or a sequence's item
@@ -655,7 +657,7 @@ pub(crate) fn type_tag(ty: Ty) -> i64 {
 }
 
 /// The host's Cranelift target, built once.
-fn host_isa() -> Result<OwnedTargetIsa, Reject> {
+pub(super) fn host_isa() -> Result<OwnedTargetIsa, Reject> {
     static ISA: OnceLock<Result<OwnedTargetIsa, Reject>> = OnceLock::new();
     ISA.get_or_init(|| {
         let mut flags = settings::builder();
@@ -1011,6 +1013,7 @@ fn decode(code: Bytecode<'_>, ip: usize) -> (Ins, usize) {
 }
 
 /// The instructions reachable from a start offset without passing an unsupported one.
+#[derive(Default)]
 struct Cfg {
     /// Where translation starts: a `TryNative` instruction, or offset 0 of a function.
     header: usize,
@@ -1284,6 +1287,7 @@ impl<'a> Unit<'a> {
         match unit.entry(cfg) {
             Ok(func) => {
                 let compiled = Compiled {
+                    numeric_words: request.mutation.map_or(0, super::mutation::Program::words),
                     func,
                     slots: unit.slots,
                     exits: unit.exits,
@@ -1299,6 +1303,9 @@ impl<'a> Unit<'a> {
 
     /// Explores the request's bytecode and rejects what cannot pay for a Cranelift compile.
     fn discover(request: &Request<'_>) -> Result<Cfg, Reject> {
+        if request.mutation.is_some() {
+            return Ok(Cfg::default());
+        }
         let cfg = Cfg::discover(Bytecode::of(request.code, request.interns), request.header, None)?;
         if super::debug_enabled() {
             eprintln!(
@@ -1337,9 +1344,21 @@ impl<'a> Unit<'a> {
             .declare_function("entry", Linkage::Local, &ctx.func.signature)
             .map_err(|_| "cranelift declare failed")?;
         ctx.func.name = UserFuncName::user(0, entry.as_u32());
-        match self.request.kind {
-            Kind::Loop => self.region(&mut ctx, cfg)?,
-            Kind::Function(function) => self.function_entry(&mut ctx, function, &cfg)?,
+        if let Some(program) = self.request.mutation {
+            let mut callees = Vec::new();
+            for &(id, count) in &program.helpers {
+                let direct = self.direct(id, &[Ty::Float; 4][..count])?;
+                if single_type(direct.ret) != Some(Ty::Float) || !self.slots.is_empty() {
+                    return Err("mutation helper needs a float result and no shared slots");
+                }
+                callees.push(self.module.declare_func_in_func(direct.id, &mut ctx.func));
+            }
+            program.emit(&mut ctx, self.module.target_config(), &callees)?;
+        } else {
+            match self.request.kind {
+                Kind::Loop => self.region(&mut ctx, cfg)?,
+                Kind::Function(function) => self.function_entry(&mut ctx, function, &cfg)?,
+            }
         }
         self.define(entry, &mut ctx)?;
         self.module
@@ -1499,6 +1518,26 @@ impl<'a> Unit<'a> {
             return Err("call needs argument binding");
         }
         let cfg = Cfg::discover(Bytecode::of(&python.code, self.request.interns), 0, None)?;
+        // Mutation regions reserve the native header for depth and fuel, and
+        // own the rest of scratch. Admit only leaf arithmetic with no VM access.
+        if self.request.mutation.is_some()
+            && (cfg.instructions.len() > 64
+                || !cfg.instructions.values().all(|(ins, _)| {
+                    matches!(
+                        ins,
+                        Ins::Load(SlotRef::Local(_))
+                            | Ins::Store(SlotRef::Local(_))
+                            | Ins::Int(_)
+                            | Ins::Float(_)
+                            | Ins::Neg
+                            | Ins::Pos
+                            | Ins::Return
+                            | Ins::Binary(Binary::Add | Binary::Sub | Binary::Mul | Binary::Div)
+                    )
+                }))
+        {
+            return Err("mutation helper is not a scalar leaf");
+        }
         // A recursive call is translated before the function's returns: guess, and retry the
         // whole unit if a return disagrees.
         let ret = self.hints.returns.get(&key).copied().unwrap_or(type_bit(Ty::Int));
@@ -3731,7 +3770,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
 }
 
 /// Loads scratch word `index` as a value of type `ty`.
-fn load_word(fb: &mut FunctionBuilder<'_>, scratch: Ssa, ty: Ty, index: usize) -> Ssa {
+pub(super) fn load_word(fb: &mut FunctionBuilder<'_>, scratch: Ssa, ty: Ty, index: usize) -> Ssa {
     let offset = scratch_offset(index);
     match ty {
         Ty::Int | Ty::Str | Ty::Strs => fb.ins().load(I64, MemFlagsData::trusted(), scratch, offset),
@@ -3745,7 +3784,7 @@ fn load_word(fb: &mut FunctionBuilder<'_>, scratch: Ssa, ty: Ty, index: usize) -
 }
 
 /// Stores a value of type `ty` as scratch word `index`.
-fn store_word(fb: &mut FunctionBuilder<'_>, scratch: Ssa, ty: Ty, value: Ssa, index: usize) {
+pub(super) fn store_word(fb: &mut FunctionBuilder<'_>, scratch: Ssa, ty: Ty, value: Ssa, index: usize) {
     let word = match ty {
         Ty::Int | Ty::Float | Ty::Str | Ty::Strs => value,
         Ty::Bool | Ty::None => fb.ins().uextend(I64, value),
