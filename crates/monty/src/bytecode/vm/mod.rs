@@ -10,6 +10,7 @@ mod call;
 mod collections;
 mod compare;
 mod context_manager;
+mod cursor;
 mod exceptions;
 mod execution_state;
 mod format;
@@ -182,6 +183,7 @@ macro_rules! handle_call_result {
                     Ok(Some(exit)) => return Ok(exit),
                     Err(err) => catch!($self, err),
                 },
+            // drop-lint: ignore drop bytecode::vm::call::CallResult -- Value moves to the stack, both frame markers are empty, and suspend_call_result consumes every other variant.
             },
             Err(err) => catch!($self, err),
         }
@@ -1316,8 +1318,8 @@ impl<'h> VM<'h> {
     /// `resume_with_resolved_futures`) so the execution clock is accounted;
     /// only VM-internal re-entry calls this raw loop.
     ///
-    /// The current frame is stored separately from its suspended callers, so
-    /// dispatch updates its authoritative instruction pointer directly.
+    /// Cached dispatch publishes the frame IP before any operation that can
+    /// inspect it, raise an exception, suspend, or enter another frame.
     fn run(&mut self) -> Result<FrameExit, RunError> {
         // Limits cannot change mid-run (`set_max_feed_duration` needs `&mut` at the host boundary).
         let check_limits = self.heap.tracker().has_memory_time_limit();
@@ -1325,37 +1327,44 @@ impl<'h> VM<'h> {
         // variant skips the poll — and the clock read behind it — entirely.
         let poll_print = self.print_writer.wants_poll();
 
+        // Only a cached handler may continue directly. Before using the full VM,
+        // publish the cursor. Reload after the handler, which may have changed frames.
+        let mut cursor = cursor::Cursor::new(self);
         loop {
-            self.dispatch_countdown = self.dispatch_countdown.wrapping_sub(1);
-            if self.dispatch_countdown == 0 {
-                // A nested run may not have dispatched an opcode in this frame yet.
-                self.instruction_ip = self.current_frame.ip;
+            cursor.countdown = cursor.countdown.wrapping_sub(1);
+            if cursor.countdown == 0 {
+                cursor.publish(self, cursor.ip);
                 try_catch!(self, self.dispatch_checkpoint(check_limits, poll_print));
+                cursor = cursor::Cursor::new(self);
             }
 
-            // Track instruction IP for exception table lookup
-            self.instruction_ip = self.current_frame.ip;
-
-            // Fetch the opcode and advance the authoritative frame IP.
-            let opcode = {
-                let byte = self.current_frame.bytecode[self.current_frame.ip];
-                self.current_frame.ip += 1;
-                Opcode::from_repr(byte).expect("invalid opcode in bytecode")
-            };
-
+            let site = cursor.ip;
+            let opcode = Opcode::from_repr(cursor.byte()).expect("invalid opcode in bytecode");
             match opcode {
                 // ============================================================
                 // Stack Operations
                 // ============================================================
                 Opcode::Pop => {
+                    if cursor::pop_immediate(&mut self.stack) {
+                        continue;
+                    }
+                    cursor.publish(self, site);
                     let value = self.pop();
                     value.drop_with(self);
                 }
                 Opcode::Dup => {
+                    if cursor::dup_immediate(&mut self.stack, 1) {
+                        continue;
+                    }
+                    cursor.publish(self, site);
                     let value = self.peek().clone_with_heap(self);
                     self.push(value);
                 }
                 Opcode::Dup2 => {
+                    if cursor::dup_immediate(&mut self.stack, 2) {
+                        continue;
+                    }
+                    cursor.publish(self, site);
                     let len = self.stack.len();
                     let first = self.stack[len - 2].clone_with_heap(self);
                     let second = self.stack[len - 1].clone_with_heap(self);
@@ -1366,6 +1375,7 @@ impl<'h> VM<'h> {
                     // Swap top two: [a, b] → [b, a]
                     let len = self.stack.len();
                     self.stack.swap(len - 1, len - 2);
+                    continue;
                 }
                 Opcode::Rot3 => {
                     // Rotate top three: [a, b, c] → [c, a, b]
@@ -1374,46 +1384,125 @@ impl<'h> VM<'h> {
                     // Move c out, then shift a→b→c, then put c at a's position
                     // Equivalent to: [..rest, a, b, c] → [..rest, c, a, b]
                     self.stack[len - 3..].rotate_right(1);
+                    continue;
                 }
                 // Constants & Literals
                 Opcode::LoadConst => {
+                    if self.stack.len() < self.stack.capacity() {
+                        self.stack
+                            .push(self.current_frame.code.constant(cursor.word()).copy_immediate());
+                        continue;
+                    }
+                    cursor.publish(self, site);
                     let idx = self.current_frame.fetch_u16();
                     let value = self.current_frame.code.constant(idx);
                     self.push(value.clone_with_heap(self));
                 }
-                Opcode::LoadNone => self.push(Value::None),
-                Opcode::LoadTrue => self.push(Value::Bool(true)),
-                Opcode::LoadFalse => self.push(Value::Bool(false)),
+                Opcode::LoadNone => {
+                    if self.stack.len() < self.stack.capacity() {
+                        self.stack.push(Value::None);
+                        continue;
+                    }
+                    cursor.publish(self, site);
+                    self.push(Value::None);
+                }
+                Opcode::LoadTrue => {
+                    if self.stack.len() < self.stack.capacity() {
+                        self.stack.push(Value::Bool(true));
+                        continue;
+                    }
+                    cursor.publish(self, site);
+                    self.push(Value::Bool(true));
+                }
+                Opcode::LoadFalse => {
+                    if self.stack.len() < self.stack.capacity() {
+                        self.stack.push(Value::Bool(false));
+                        continue;
+                    }
+                    cursor.publish(self, site);
+                    self.push(Value::Bool(false));
+                }
                 Opcode::BuildCell => {
+                    cursor.publish(self, site);
                     self.push(Value::allocate(CellValue(Value::Undefined), self.heap));
                 }
                 Opcode::LoadSmallInt => {
+                    if self.stack.len() < self.stack.capacity() {
+                        self.stack.push(Value::Int(i64::from(cursor.byte().cast_signed())));
+                        continue;
+                    }
+                    cursor.publish(self, site);
                     let n = self.current_frame.fetch_i8();
                     self.push(Value::Int(i64::from(n)));
                 }
                 // Variables - Specialized Local Loads (no operand)
-                Opcode::LoadLocal0 => try_catch!(self, self.load_local(0)),
-                Opcode::LoadLocal1 => try_catch!(self, self.load_local(1)),
-                Opcode::LoadLocal2 => try_catch!(self, self.load_local(2)),
-                Opcode::LoadLocal3 => try_catch!(self, self.load_local(3)),
+                Opcode::LoadLocal0 => {
+                    let slot = 0;
+                    if cursor.load_local(&mut self.stack, self.heap.heap(), slot) {
+                        continue;
+                    }
+                    cursor.publish(self, site);
+                    try_catch!(self, self.load_local(slot));
+                }
+                Opcode::LoadLocal1 => {
+                    let slot = 1;
+                    if cursor.load_local(&mut self.stack, self.heap.heap(), slot) {
+                        continue;
+                    }
+                    cursor.publish(self, site);
+                    try_catch!(self, self.load_local(slot));
+                }
+                Opcode::LoadLocal2 => {
+                    let slot = 2;
+                    if cursor.load_local(&mut self.stack, self.heap.heap(), slot) {
+                        continue;
+                    }
+                    cursor.publish(self, site);
+                    try_catch!(self, self.load_local(slot));
+                }
+                Opcode::LoadLocal3 => {
+                    let slot = 3;
+                    if cursor.load_local(&mut self.stack, self.heap.heap(), slot) {
+                        continue;
+                    }
+                    cursor.publish(self, site);
+                    try_catch!(self, self.load_local(slot));
+                }
                 // Variables - General Local Operations
                 Opcode::LoadLocal => {
-                    let slot = u16::from(self.current_frame.fetch_u8());
+                    let slot = u16::from(cursor.byte());
+                    if cursor.load_local(&mut self.stack, self.heap.heap(), slot) {
+                        continue;
+                    }
+                    cursor.publish(self, site);
                     try_catch!(self, self.load_local(slot));
                 }
                 Opcode::LoadLocalW => {
-                    let slot = self.current_frame.fetch_u16();
+                    let slot = cursor.word();
+                    if cursor.load_local(&mut self.stack, self.heap.heap(), slot) {
+                        continue;
+                    }
+                    cursor.publish(self, site);
                     try_catch!(self, self.load_local(slot));
                 }
                 Opcode::StoreLocal => {
-                    let slot = u16::from(self.current_frame.fetch_u8());
+                    let slot = u16::from(cursor.byte());
+                    if cursor.store_local(&mut self.stack, slot) {
+                        continue;
+                    }
+                    cursor.publish(self, site);
                     self.store_local(slot);
                 }
                 Opcode::StoreLocalW => {
-                    let slot = self.current_frame.fetch_u16();
+                    let slot = cursor.word();
+                    if cursor.store_local(&mut self.stack, slot) {
+                        continue;
+                    }
+                    cursor.publish(self, site);
                     self.store_local(slot);
                 }
                 Opcode::LiftToTop => {
+                    cursor.publish(self, site);
                     let n = self.current_frame.fetch_u8();
                     // Move the item at TOS - n to TOS, shifting items in
                     // between down by one. Single `rotate_left(1)` on the
@@ -1423,6 +1512,7 @@ impl<'h> VM<'h> {
                     self.stack[src_idx..].rotate_left(1);
                 }
                 Opcode::SelectMetaclass => {
+                    cursor.publish(self, site);
                     let keywords = usize::from(self.current_frame.fetch_u8());
                     let bases = self.stack.len() - keywords - 2;
                     match type_::prepare_metaclass(self.peek(), &self.stack[bases], self) {
@@ -1437,6 +1527,7 @@ impl<'h> VM<'h> {
                     }
                 }
                 Opcode::SinkTop => {
+                    cursor.publish(self, site);
                     let n = usize::from(self.current_frame.fetch_u8());
                     // Move TOS beneath the n items below it: one rotation of the
                     // affected slice, the mirror image of `LiftToTop`.
@@ -1444,192 +1535,375 @@ impl<'h> VM<'h> {
                     self.stack[len - 1 - n..].rotate_right(1);
                 }
                 Opcode::RaiseUnboundLocal => {
+                    cursor.publish(self, site);
                     let name_idx = self.current_frame.fetch_u16();
                     let name_id = StringId::from_index(name_idx);
                     catch!(self, self.unbound_local_error(0, Some(name_id)));
                 }
                 Opcode::DeleteLocal => {
+                    cursor.publish(self, site);
                     let slot = u16::from(self.current_frame.fetch_u8());
                     try_catch!(self, self.delete_local(slot, false));
                 }
                 Opcode::DeleteLocalW => {
+                    cursor.publish(self, site);
                     let (slot, class_scope) = self.current_frame.fetch_u16_u8();
                     try_catch!(self, self.delete_local(slot, class_scope != 0));
                 }
                 Opcode::DeleteGlobal => {
+                    cursor.publish(self, site);
                     let slot = self.current_frame.fetch_u16();
                     try_catch!(self, self.delete_global(slot));
                 }
                 // Variables - runtime name resolution (eval/exec snippets)
                 Opcode::LoadName => {
+                    cursor.publish(self, site);
                     let (slot, name_idx, flags) = self.current_frame.fetch_u16_u16_u8();
                     handle_load_result!(self, self.load_name(slot, StringId::from_index(name_idx), flags));
                 }
                 Opcode::StoreName => {
+                    cursor.publish(self, site);
                     let (slot, name_idx, flags) = self.current_frame.fetch_u16_u16_u8();
                     try_catch!(self, self.store_name(slot, StringId::from_index(name_idx), flags));
                 }
                 Opcode::DeleteName => {
+                    cursor.publish(self, site);
                     let (slot, name_idx, flags) = self.current_frame.fetch_u16_u16_u8();
                     try_catch!(self, self.delete_name(slot, StringId::from_index(name_idx), flags));
                 }
                 // Variables - Global Operations
                 Opcode::LoadGlobal => {
+                    cursor.publish(self, site);
                     let slot = self.current_frame.fetch_u16();
                     handle_load_result!(self, self.load_global(slot));
                 }
                 Opcode::LoadGlobalCallable => {
+                    cursor.publish(self, site);
                     let (slot, name_idx) = self.current_frame.fetch_u16_u16();
                     let name_id = StringId::from_index(name_idx);
                     try_catch!(self, self.load_global_callable(slot, name_id));
                 }
                 Opcode::StoreGlobal => {
+                    cursor.publish(self, site);
                     let slot = self.current_frame.fetch_u16();
                     self.store_global(slot);
                 }
                 // Variables - Cell Operations (closures)
                 Opcode::LoadCell => {
+                    cursor.publish(self, site);
                     let slot = self.current_frame.fetch_u16();
                     try_catch!(self, self.load_cell(slot));
                 }
                 Opcode::StoreCell => {
+                    cursor.publish(self, site);
                     let slot = self.current_frame.fetch_u16();
                     self.store_cell(slot);
                 }
                 Opcode::DeleteCell => {
+                    cursor.publish(self, site);
                     let slot = self.current_frame.fetch_u16();
                     try_catch!(self, self.delete_cell(slot));
                 }
                 // Binary Operations - route through exception handling for tracebacks
-                Opcode::BinaryAdd => try_catch!(self, self.binary_add()),
-                Opcode::BinarySub => try_catch!(self, self.binary_sub()),
-                Opcode::BinaryMul => try_catch!(self, self.binary_mult()),
-                Opcode::BinaryDiv => try_catch!(self, self.binary_div()),
-                Opcode::BinaryFloorDiv => try_catch!(self, self.binary_floordiv()),
-                Opcode::BinaryMod => try_catch!(self, self.binary_mod()),
-                Opcode::BinaryPow => try_catch!(self, self.binary_pow()),
+                Opcode::BinaryAdd => {
+                    if cursor::arithmetic(&mut self.stack, i64::checked_add, |a, b| a + b) {
+                        continue;
+                    }
+                    cursor.publish(self, site);
+                    try_catch!(self, self.binary_add());
+                }
+                Opcode::BinarySub => {
+                    if cursor::arithmetic(&mut self.stack, i64::checked_sub, |a, b| a - b) {
+                        continue;
+                    }
+                    cursor.publish(self, site);
+                    try_catch!(self, self.binary_sub());
+                }
+                Opcode::BinaryMul => {
+                    if cursor::arithmetic(&mut self.stack, i64::checked_mul, |a, b| a * b) {
+                        continue;
+                    }
+                    cursor.publish(self, site);
+                    try_catch!(self, self.binary_mult());
+                }
+                Opcode::BinaryDiv => {
+                    cursor.publish(self, site);
+                    try_catch!(self, self.binary_div());
+                }
+                Opcode::BinaryFloorDiv => {
+                    cursor.publish(self, site);
+                    try_catch!(self, self.binary_floordiv());
+                }
+                Opcode::BinaryMod => {
+                    cursor.publish(self, site);
+                    try_catch!(self, self.binary_mod());
+                }
+                Opcode::BinaryPow => {
+                    cursor.publish(self, site);
+                    try_catch!(self, self.binary_pow());
+                }
                 // Bitwise operations - only work on integers
-                Opcode::BinaryAnd => try_catch!(self, self.binary_and()),
-                Opcode::BinaryOr => try_catch!(self, self.binary_or()),
-                Opcode::BinaryXor => try_catch!(self, self.binary_xor()),
+                Opcode::BinaryAnd => {
+                    cursor.publish(self, site);
+                    try_catch!(self, self.binary_and());
+                }
+                Opcode::BinaryOr => {
+                    cursor.publish(self, site);
+                    try_catch!(self, self.binary_or());
+                }
+                Opcode::BinaryXor => {
+                    cursor.publish(self, site);
+                    try_catch!(self, self.binary_xor());
+                }
                 Opcode::BinaryLShift => {
+                    cursor.publish(self, site);
                     try_catch!(self, self.binary_lshift());
                 }
                 Opcode::BinaryRShift => {
+                    cursor.publish(self, site);
                     try_catch!(self, self.binary_rshift());
                 }
-                Opcode::BinaryMatMul => try_catch!(self, self.binary_matmul()),
+                Opcode::BinaryMatMul => {
+                    cursor.publish(self, site);
+                    try_catch!(self, self.binary_matmul());
+                }
                 // Comparison Operations
-                Opcode::CompareEq => try_catch!(self, self.compare_eq()),
-                Opcode::CompareNe => handle_call_result!(self, self.compare_ne()),
-                Opcode::CompareLt => try_catch!(self, self.compare_lt()),
-                Opcode::CompareLe => try_catch!(self, self.compare_le()),
-                Opcode::CompareGt => try_catch!(self, self.compare_gt()),
-                Opcode::CompareGe => try_catch!(self, self.compare_ge()),
-                Opcode::CompareIs => try_catch!(self, self.compare_is()),
-                Opcode::CompareIsNot => try_catch!(self, self.compare_is_not()),
-                Opcode::CompareIn => handle_call_result!(self, self.compare_membership(false)),
-                Opcode::CompareNotIn => handle_call_result!(self, self.compare_membership(true)),
+                Opcode::CompareEq => {
+                    if cursor::compare(&mut self.stack, opcode) {
+                        continue;
+                    }
+                    cursor.publish(self, site);
+                    try_catch!(self, self.compare_eq());
+                }
+                Opcode::CompareNe => {
+                    if cursor::compare(&mut self.stack, opcode) {
+                        continue;
+                    }
+                    cursor.publish(self, site);
+                    handle_call_result!(self, self.compare_ne());
+                }
+                Opcode::CompareLt => {
+                    if cursor::compare(&mut self.stack, opcode) {
+                        continue;
+                    }
+                    cursor.publish(self, site);
+                    try_catch!(self, self.compare_lt());
+                }
+                Opcode::CompareLe => {
+                    if cursor::compare(&mut self.stack, opcode) {
+                        continue;
+                    }
+                    cursor.publish(self, site);
+                    try_catch!(self, self.compare_le());
+                }
+                Opcode::CompareGt => {
+                    if cursor::compare(&mut self.stack, opcode) {
+                        continue;
+                    }
+                    cursor.publish(self, site);
+                    try_catch!(self, self.compare_gt());
+                }
+                Opcode::CompareGe => {
+                    if cursor::compare(&mut self.stack, opcode) {
+                        continue;
+                    }
+                    cursor.publish(self, site);
+                    try_catch!(self, self.compare_ge());
+                }
+                Opcode::CompareIs => {
+                    cursor.publish(self, site);
+                    try_catch!(self, self.compare_is());
+                }
+                Opcode::CompareIsNot => {
+                    cursor.publish(self, site);
+                    try_catch!(self, self.compare_is_not());
+                }
+                Opcode::CompareIn => {
+                    cursor.publish(self, site);
+                    handle_call_result!(self, self.compare_membership(false));
+                }
+                Opcode::CompareNotIn => {
+                    cursor.publish(self, site);
+                    handle_call_result!(self, self.compare_membership(true));
+                }
                 // Unary Operations
                 Opcode::ToBool => {
+                    if matches!(self.stack.last(), Some(Value::Bool(_))) {
+                        continue;
+                    }
+                    cursor.publish(self, site);
                     let value = self.pop();
                     let result = value.py_bool(self);
                     value.drop_with(self);
                     handle_call_result!(self, result);
                 }
                 Opcode::UnaryNot => {
-                    let value = match self.peek_truth_sync() {
-                        Ok(value) => value,
-                        Err(error) => {
-                            catch!(self, error);
-                            continue;
+                    if let Some(Value::Bool(truth)) = self.stack.last_mut() {
+                        *truth = !*truth;
+                        continue;
+                    }
+                    cursor.publish(self, site);
+                    match self.peek_truth_sync() {
+                        Ok(value) => {
+                            self.pop().drop_with(self);
+                            self.push(Value::Bool(!value));
                         }
-                    };
-                    self.pop().drop_with(self);
-                    self.push(Value::Bool(!value));
+                        Err(error) => catch!(self, error),
+                    }
                 }
-                Opcode::UnaryNeg => try_catch!(self, self.unary_neg()),
-                Opcode::UnaryPos => try_catch!(self, self.unary_pos()),
-                Opcode::UnaryInvert => try_catch!(self, self.unary_invert()),
+                Opcode::UnaryNeg => {
+                    cursor.publish(self, site);
+                    try_catch!(self, self.unary_neg());
+                }
+                Opcode::UnaryPos => {
+                    cursor.publish(self, site);
+                    try_catch!(self, self.unary_pos());
+                }
+                Opcode::UnaryInvert => {
+                    cursor.publish(self, site);
+                    try_catch!(self, self.unary_invert());
+                }
                 // `+=`, `-=`, `*=`, `&=`, `|=`, and `^=` try mutation before binary fallback.
-                Opcode::InplaceAdd => try_catch!(self, self.inplace_add()),
-                Opcode::InplaceSub => try_catch!(self, self.inplace_sub()),
-                Opcode::InplaceMul => try_catch!(self, self.inplace_mult()),
-                Opcode::InplaceDiv => try_catch!(self, self.binary_div()),
-                Opcode::InplaceFloorDiv => try_catch!(self, self.binary_floordiv()),
-                Opcode::InplaceMod => try_catch!(self, self.binary_mod()),
-                Opcode::InplacePow => try_catch!(self, self.binary_pow()),
-                Opcode::InplaceAnd => try_catch!(self, self.inplace_and()),
-                Opcode::InplaceOr => try_catch!(self, self.inplace_or()),
-                Opcode::InplaceXor => try_catch!(self, self.inplace_xor()),
-                Opcode::InplaceLShift => try_catch!(self, self.binary_lshift()),
-                Opcode::InplaceRShift => try_catch!(self, self.binary_rshift()),
+                Opcode::InplaceAdd => {
+                    if cursor::arithmetic(&mut self.stack, i64::checked_add, |a, b| a + b) {
+                        continue;
+                    }
+                    cursor.publish(self, site);
+                    try_catch!(self, self.inplace_add());
+                }
+                Opcode::InplaceSub => {
+                    if cursor::arithmetic(&mut self.stack, i64::checked_sub, |a, b| a - b) {
+                        continue;
+                    }
+                    cursor.publish(self, site);
+                    try_catch!(self, self.inplace_sub());
+                }
+                Opcode::InplaceMul => {
+                    if cursor::arithmetic(&mut self.stack, i64::checked_mul, |a, b| a * b) {
+                        continue;
+                    }
+                    cursor.publish(self, site);
+                    try_catch!(self, self.inplace_mult());
+                }
+                Opcode::InplaceDiv => {
+                    cursor.publish(self, site);
+                    try_catch!(self, self.binary_div());
+                }
+                Opcode::InplaceFloorDiv => {
+                    cursor.publish(self, site);
+                    try_catch!(self, self.binary_floordiv());
+                }
+                Opcode::InplaceMod => {
+                    cursor.publish(self, site);
+                    try_catch!(self, self.binary_mod());
+                }
+                Opcode::InplacePow => {
+                    cursor.publish(self, site);
+                    try_catch!(self, self.binary_pow());
+                }
+                Opcode::InplaceAnd => {
+                    cursor.publish(self, site);
+                    try_catch!(self, self.inplace_and());
+                }
+                Opcode::InplaceOr => {
+                    cursor.publish(self, site);
+                    try_catch!(self, self.inplace_or());
+                }
+                Opcode::InplaceXor => {
+                    cursor.publish(self, site);
+                    try_catch!(self, self.inplace_xor());
+                }
+                Opcode::InplaceLShift => {
+                    cursor.publish(self, site);
+                    try_catch!(self, self.binary_lshift());
+                }
+                Opcode::InplaceRShift => {
+                    cursor.publish(self, site);
+                    try_catch!(self, self.binary_rshift());
+                }
                 // Collection Building - route through exception handling
                 Opcode::BuildList => {
+                    cursor.publish(self, site);
                     let count = self.current_frame.fetch_u16() as usize;
                     self.build_list(count);
                 }
                 Opcode::BuildTuple => {
+                    cursor.publish(self, site);
                     let count = self.current_frame.fetch_u16() as usize;
                     self.build_tuple(count);
                 }
                 Opcode::BuildDict => {
+                    cursor.publish(self, site);
                     let count = self.current_frame.fetch_u16() as usize;
                     try_catch!(self, self.build_dict(count));
                 }
                 Opcode::BuildSet => {
+                    cursor.publish(self, site);
                     let count = self.current_frame.fetch_u16() as usize;
                     try_catch!(self, self.build_set(count));
                 }
                 Opcode::FormatValue => {
+                    cursor.publish(self, site);
                     let flags = self.current_frame.fetch_u8();
                     try_catch!(self, self.format_value(flags));
                 }
                 Opcode::BuildFString => {
+                    cursor.publish(self, site);
                     let count = self.current_frame.fetch_u16() as usize;
                     try_catch!(self, self.build_fstring(count));
                 }
                 Opcode::BuildSlice => {
+                    cursor.publish(self, site);
                     try_catch!(self, self.build_slice());
                 }
                 Opcode::ListExtend => {
+                    cursor.publish(self, site);
                     try_catch!(self, self.list_extend());
                 }
                 Opcode::ListToTuple => {
+                    cursor.publish(self, site);
                     try_catch!(self, self.list_to_tuple());
                 }
                 Opcode::DictMerge => {
+                    cursor.publish(self, site);
                     let func_name_id = self.current_frame.fetch_u16();
                     try_catch!(self, self.dict_merge(func_name_id));
                 }
                 Opcode::MethodDictMerge => {
+                    cursor.publish(self, site);
                     let func_name_id = self.current_frame.fetch_u16();
                     try_catch!(self, self.method_dict_merge(func_name_id));
                 }
                 // PEP 448 literal building
                 Opcode::DictUpdate => {
+                    cursor.publish(self, site);
                     let depth = self.current_frame.fetch_u8() as usize;
                     try_catch!(self, self.dict_update(depth));
                 }
                 Opcode::SetExtend => {
+                    cursor.publish(self, site);
                     let depth = self.current_frame.fetch_u8() as usize;
                     try_catch!(self, self.set_extend(depth));
                 }
                 // Comprehension Building - append/add/set items during iteration
                 Opcode::ListAppend => {
+                    cursor.publish(self, site);
                     let depth = self.current_frame.fetch_u8() as usize;
                     try_catch!(self, self.list_append(depth));
                 }
                 Opcode::SetAdd => {
+                    cursor.publish(self, site);
                     let depth = self.current_frame.fetch_u8() as usize;
                     try_catch!(self, self.set_add(depth));
                 }
                 Opcode::DictSetItem => {
+                    cursor.publish(self, site);
                     let depth = self.current_frame.fetch_u8() as usize;
                     try_catch!(self, self.dict_set_item(depth));
                 }
                 // Subscript & Attribute - route through exception handling
                 Opcode::BinarySubscr => {
+                    cursor.publish(self, site);
                     let index = self.pop();
                     let obj = self.pop();
                     let result = obj.py_getitem(&index, self);
@@ -1641,6 +1915,7 @@ impl<'h> VM<'h> {
                     }
                 }
                 Opcode::StoreSubscr => {
+                    cursor.publish(self, site);
                     // Stack order: value, obj, index (TOS)
                     let index = self.pop();
                     let mut obj = self.pop();
@@ -1652,6 +1927,7 @@ impl<'h> VM<'h> {
                     }
                 }
                 Opcode::DeleteSubscr => {
+                    cursor.publish(self, site);
                     let index = self.pop();
                     let obj = self.pop();
                     let result = obj.py_delitem(index, self);
@@ -1659,6 +1935,7 @@ impl<'h> VM<'h> {
                     try_catch!(self, result);
                 }
                 Opcode::PrepareCallAttr => {
+                    cursor.publish(self, site);
                     let name = StringId::from_index(self.current_frame.fetch_u16());
                     // The fast path saves the target directly. Dynamic lookup can start a getter
                     // frame or suspend for the host, so finish lookup before running argument code.
@@ -1667,11 +1944,13 @@ impl<'h> VM<'h> {
                     }
                 }
                 Opcode::LoadAttr => {
+                    cursor.publish(self, site);
                     let name_idx = self.current_frame.fetch_u16();
                     let name_id = StringId::from_index(name_idx);
                     handle_call_result!(self, self.load_attr(name_id));
                 }
                 Opcode::LoadSubmodule => {
+                    cursor.publish(self, site);
                     let (name_idx, path_idx) = self.current_frame.fetch_u16_u16();
                     let path_id = StringId::from_index(path_idx);
                     // the module a following `LoadAttrImport` names in its `ImportError`
@@ -1679,6 +1958,7 @@ impl<'h> VM<'h> {
                     handle_call_result!(self, self.load_submodule(StringId::from_index(name_idx), path_id));
                 }
                 Opcode::LoadAttrImport => {
+                    cursor.publish(self, site);
                     let name_idx = self.current_frame.fetch_u16();
                     let name_id = StringId::from_index(name_idx);
                     // the compiler emits this only after the statement's `LoadModule`
@@ -1689,6 +1969,7 @@ impl<'h> VM<'h> {
                     handle_call_result!(self, self.load_attr_import(name_id, module_id));
                 }
                 Opcode::StoreAttr => {
+                    cursor.publish(self, site);
                     let name_idx = self.current_frame.fetch_u16();
                     let name_id = StringId::from_index(name_idx);
                     match self.store_attr(name_id) {
@@ -1701,12 +1982,16 @@ impl<'h> VM<'h> {
                         Err(error) => catch!(self, error),
                     }
                 }
-                // Control Flow - use self.current_frame.ip directly for jumps
+                // Control flow
                 Opcode::Jump => {
-                    let offset = self.current_frame.fetch_i16();
-                    jump_relative!(self.current_frame.ip, offset);
+                    cursor.jump();
+                    continue;
                 }
                 Opcode::JumpIfTrue | Opcode::JumpIfFalse | Opcode::JumpIfTrueOrPop | Opcode::JumpIfFalseOrPop => {
+                    if cursor.branch(&mut self.stack, opcode) {
+                        continue;
+                    }
+                    cursor.publish(self, site);
                     let offset = self.current_frame.fetch_i16();
                     match self.peek_truth_sync() {
                         Ok(truth) => {
@@ -1723,10 +2008,12 @@ impl<'h> VM<'h> {
                 }
                 // Iteration - route through exception handling
                 Opcode::GetIter => {
+                    cursor.publish(self, site);
                     let value = self.pop();
                     handle_call_result!(self, value.into_py_iter(self));
                 }
                 Opcode::ForIter => {
+                    cursor.publish(self, site);
                     let offset = self.current_frame.fetch_i16();
                     let Value::Ref(heap_id) = *self.peek() else {
                         return Err(RunError::internal("ForIter: expected iterator ref on stack"));
@@ -1751,21 +2038,25 @@ impl<'h> VM<'h> {
                 }
                 // Function Calls
                 Opcode::CallFunction => {
+                    cursor.publish(self, site);
                     let arg_count = self.current_frame.fetch_u8() as usize;
                     handle_call_result!(self, self.exec_call_function(arg_count));
                 }
                 Opcode::CallBuiltinFunction => {
+                    cursor.publish(self, site);
                     let (builtin_id, arg_count) = self.current_frame.fetch_u8_u8();
                     let result = self.exec_call_builtin_function(builtin_id, arg_count as usize);
                     handle_call_result!(self, result);
                 }
                 Opcode::CallBuiltinType => {
+                    cursor.publish(self, site);
                     let (type_id, arg_count) = self.current_frame.fetch_u8_u8();
                     let arg_count = arg_count as usize;
 
                     handle_call_result!(self, self.exec_call_builtin_type(type_id, arg_count));
                 }
                 Opcode::CallFunctionKw => {
+                    cursor.publish(self, site);
                     // Fetch operands: pos_count, kw_count, then kw_count name indices
                     let (pos_count, kw_count) = self.current_frame.fetch_u8_u8();
                     let (pos_count, kw_count) = (pos_count as usize, kw_count as usize);
@@ -1773,6 +2064,7 @@ impl<'h> VM<'h> {
                     handle_call_result!(self, self.exec_call_function_kw(pos_count, kw_count));
                 }
                 Opcode::CallAttr => {
+                    cursor.publish(self, site);
                     // CallAttr: u16 name_id, u8 arg_count
                     // Stack: [obj, arg1, arg2, ..., argN] -> [result]
                     let (name_idx, arg_count) = self.current_frame.fetch_u16_u8();
@@ -1782,6 +2074,7 @@ impl<'h> VM<'h> {
                     handle_call_result!(self, self.exec_call_attr(name_id, arg_count));
                 }
                 Opcode::CallAttrKw | Opcode::CallPreparedAttr => {
+                    cursor.publish(self, site);
                     // CallAttrKw: u16 name_id, u8 pos_count, u8 kw_count, then kw_count u16 name indices
                     // Stack: [obj, pos_args..., kw_values...] -> [result]
                     let (name_idx, pos_count, kw_count) = self.current_frame.fetch_u16_u8_u8();
@@ -1794,12 +2087,14 @@ impl<'h> VM<'h> {
                     );
                 }
                 Opcode::CallFunctionExtended => {
+                    cursor.publish(self, site);
                     let flags = self.current_frame.fetch_u8();
                     let has_kwargs = (flags & 0x01) != 0;
 
                     handle_call_result!(self, self.exec_call_function_extended(has_kwargs));
                 }
                 Opcode::CallAttrExtended | Opcode::CallPreparedAttrExtended => {
+                    cursor.publish(self, site);
                     let (name_idx, flags) = self.current_frame.fetch_u16_u8();
                     let name_id = StringId::from_index(name_idx);
                     let has_kwargs = (flags & 0x01) != 0;
@@ -1811,6 +2106,7 @@ impl<'h> VM<'h> {
                 }
                 // Function Definition
                 Opcode::MakeFunction => {
+                    cursor.publish(self, site);
                     let (func_idx, defaults_count) = self.current_frame.fetch_u16_u8();
                     let func_id = FunctionId::from_index(func_idx);
                     let defaults_count = defaults_count as usize;
@@ -1843,6 +2139,7 @@ impl<'h> VM<'h> {
                     }
                 }
                 Opcode::MakeClosure => {
+                    cursor.publish(self, site);
                     let (func_idx, defaults_count, cell_count) = self.current_frame.fetch_u16_u8_u8();
                     let func_id = FunctionId::from_index(func_idx);
                     let (defaults_count, cell_count) = (defaults_count as usize, cell_count as usize);
@@ -1897,6 +2194,7 @@ impl<'h> VM<'h> {
                 }
                 // Exception Handling
                 Opcode::Raise => {
+                    cursor.publish(self, site);
                     let exc = self.pop();
                     let error = self.make_exception(&exc, true); // is_raise=true, hide caret
                     // Re-raise an instance as-is so `raise e` preserves `e`'s
@@ -1915,6 +2213,7 @@ impl<'h> VM<'h> {
                     yield_if_parked!(self);
                 }
                 Opcode::Assert => {
+                    cursor.publish(self, site);
                     let flags = self.current_frame.fetch_u8();
                     let cmp_op =
                         decode_assert_flags(flags & !ASSERT_CHECKED).expect("invalid assert flags in bytecode");
@@ -1925,12 +2224,14 @@ impl<'h> VM<'h> {
                     }
                 }
                 Opcode::AssertFailed => {
+                    cursor.publish(self, site);
                     let cmp_op =
                         decode_assert_flags(self.current_frame.fetch_u8()).expect("invalid assert flags in bytecode");
                     let error = self.assert_failed_msg(cmp_op);
                     catch!(self, error);
                 }
                 Opcode::RaiseFrom => {
+                    cursor.publish(self, site);
                     let cause = self.pop();
                     let exc = self.pop();
                     if let Some(result) = self.raise_with_cause(exc, cause) {
@@ -1939,6 +2240,7 @@ impl<'h> VM<'h> {
                     yield_if_parked!(self);
                 }
                 Opcode::Reraise => {
+                    cursor.publish(self, site);
                     // Clone rather than pop: a locally caught bare raise must
                     // preserve its enclosing handler's active exception.
                     let (error, raised) = self.reraise_exception();
@@ -1948,6 +2250,7 @@ impl<'h> VM<'h> {
                     yield_if_parked!(self);
                 }
                 Opcode::ClearException => {
+                    cursor.publish(self, site);
                     // Pop the current exception from the stack
                     // This restores the previous exception context (if any)
                     if let Some(exc) = self.exception_stack.pop() {
@@ -1955,6 +2258,7 @@ impl<'h> VM<'h> {
                     }
                 }
                 Opcode::CheckExcMatch => {
+                    cursor.publish(self, site);
                     // Stack: [exception, exc_type] -> [exception, bool]
                     let exc_type = self.pop();
                     let exception = self.peek();
@@ -1972,6 +2276,7 @@ impl<'h> VM<'h> {
                     }
                 }
                 Opcode::Yield => {
+                    cursor.publish(self, site);
                     let mode = self.current_frame.fetch_u8();
                     let exit = if mode == YIELD_FROM {
                         match self.yield_from() {
@@ -1989,7 +2294,8 @@ impl<'h> VM<'h> {
                     }
                 }
                 // Return
-                Opcode::ReturnValue => {
+                Opcode::ReturnValue => 'handled: {
+                    cursor.publish(self, site);
                     let value = self.pop();
                     if !self.current_frame.generator.is_plain() {
                         if self.current_frame.generator.is_generator() {
@@ -2004,7 +2310,7 @@ impl<'h> VM<'h> {
                                 Err(error) => catch!(self, error),
                             }
                         }
-                        continue;
+                        break 'handled;
                     }
                     if self.suspended_frames.is_empty() {
                         // Last frame - check if this is main task or spawned task
@@ -2028,7 +2334,7 @@ impl<'h> VM<'h> {
                             }
                             Err(e) => catch!(self, e),
                         }
-                        continue;
+                        break 'handled;
                     }
                     // Read the initializer flag before popping the frame.
                     let result = self.current_frame().result;
@@ -2038,7 +2344,7 @@ impl<'h> VM<'h> {
                     {
                         value.drop_with(self);
                         catch!(self, err);
-                        continue;
+                        break 'handled;
                     }
                     // Pop current frame; `stop` requests returning to the host
                     // (e.g. `evaluate_function`).
@@ -2062,7 +2368,7 @@ impl<'h> VM<'h> {
                                 return Err(err);
                             }
                             catch!(self, err);
-                            continue;
+                            break 'handled;
                         }
                         // `__init__` returned None — discard it. The instance was
                         // pushed onto the caller's stack before this frame ran and
@@ -2105,6 +2411,7 @@ impl<'h> VM<'h> {
                 }
                 // Async/Await
                 Opcode::Await => {
+                    cursor.publish(self, site);
                     let result = self.exec_get_awaitable(true);
                     match result {
                         Ok(AwaitResult::ValueReady(value)) => {
@@ -2122,19 +2429,23 @@ impl<'h> VM<'h> {
                 }
                 // Unpacking - route through exception handling
                 Opcode::UnpackSequence => {
+                    cursor.publish(self, site);
                     let count = self.current_frame.fetch_u8() as usize;
                     try_catch!(self, self.unpack_sequence(count));
                 }
                 Opcode::UnpackEx => {
+                    cursor.publish(self, site);
                     let (before, after) = self.current_frame.fetch_u8_u8();
                     try_catch!(self, self.unpack_ex(before as usize, after as usize));
                 }
                 // Pattern matching
                 Opcode::MatchShape => {
+                    cursor.publish(self, site);
                     let (length, flags) = self.current_frame.fetch_u16_u8();
                     try_catch!(self, self.match_shape(length, flags));
                 }
                 Opcode::MatchKeys => {
+                    cursor.publish(self, site);
                     let mode = self.current_frame.fetch_u8();
                     if mode == MATCH_KEYS_REST {
                         try_catch!(self, self.match_keys_rest());
@@ -2143,14 +2454,17 @@ impl<'h> VM<'h> {
                     }
                 }
                 Opcode::MatchClass => {
+                    cursor.publish(self, site);
                     let nargs = usize::from(self.current_frame.fetch_u8());
                     try_catch!(self, self.match_class(nargs));
                 }
                 Opcode::MatchAttr => {
+                    cursor.publish(self, site);
                     let index = usize::from(self.current_frame.fetch_u8());
                     handle_call_result!(self, self.match_attr(index));
                 }
                 Opcode::ImportStar => {
+                    cursor.publish(self, site);
                     let mode = self.current_frame.fetch_u8();
                     if mode == IMPORT_STAR_BIND {
                         try_catch!(self, self.import_star_bind());
@@ -2160,14 +2474,16 @@ impl<'h> VM<'h> {
                 }
                 // Special
                 Opcode::Nop => {
-                    // No operation
+                    cursor.publish(self, site);
                 }
                 // Module Operations
                 Opcode::LoadLazyImport => {
+                    cursor.publish(self, site);
                     let id = self.current_frame.fetch_u16();
                     try_catch!(self, self.load_lazy_import(FunctionId::from_index(id)));
                 }
                 Opcode::LoadModule => {
+                    cursor.publish(self, site);
                     let module_id = self.current_frame.fetch_u16();
                     // for the `LoadAttrImport`s of a `from ... import`; harmless for a bare `import`
                     self.current_frame.import_from_module = Some(StringId::from_index(module_id));
@@ -2175,15 +2491,19 @@ impl<'h> VM<'h> {
                 }
                 // Context Managers
                 Opcode::BeforeWith => {
+                    cursor.publish(self, site);
                     handle_call_result!(self, self.exec_before_with());
                 }
                 Opcode::WithExit => {
+                    cursor.publish(self, site);
                     handle_call_result!(self, self.exec_with_exit());
                 }
                 Opcode::WithExceptStart => {
+                    cursor.publish(self, site);
                     handle_call_result!(self, self.exec_with_except_start());
                 }
             }
+            cursor = cursor::Cursor::new(self);
         }
     }
 

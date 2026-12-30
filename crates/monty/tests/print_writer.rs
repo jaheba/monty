@@ -13,6 +13,28 @@ use monty_types::{
     PrintWriterCallback, ResourceTracker,
 };
 
+/// A loop containing only cached instructions must still poll and publish its
+/// position inside the try block before a checkpoint can raise.
+#[test]
+fn checkpoint_interrupts_cached_arithmetic_and_resumes_in_handler() {
+    let code = r"
+def count():
+    i = 0
+    print('arm')
+    try:
+        while i < 1000:
+            i += 1
+    except ValueError as exc:
+        assert str(exc) == 'checkpoint failed'
+        assert 0 < i < 1000
+        return i + (42 - i)
+    return -1
+
+count()
+";
+    assert_eq!(run_with_checkpoint_failure(code), MontyObject::int(42));
+}
+
 /// Checkpoint errors must reach handlers inside a synchronously evaluated callback.
 #[test]
 fn checkpoint_error_caught_inside_synchronous_callback() {
