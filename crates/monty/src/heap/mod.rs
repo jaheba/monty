@@ -35,30 +35,73 @@ mod free_list;
 mod stable_heap;
 pub(crate) use stable_heap::StableHeap;
 
-/// Unique identifier for values stored inside the heap arena.
-///
-/// The ID does not encode ownership. Local IDs should normally be borrowed or
-/// wrapped immediately in `Value::Ref`; owned fields must document and release
-/// their reference through `HeapItem` or `DropWithContext` cleanup.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct HeapId(usize);
+/// A bare `HeapId` is a copyable arena index. A `HeapId<T>` for a heap payload
+/// owns one reference and carries its kind through `T` until converted to a value.
+#[derive(PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct HeapId<T = ()>(usize, PhantomData<fn() -> T>);
 
 impl HeapId {
-    /// Creates a `HeapId` from a raw index.
-    #[inline]
-    pub(crate) fn from_index(index: usize) -> Self {
-        Self(index)
+    /// Creates an untyped ID from an arena index.
+    pub(crate) const fn from_index(index: usize) -> Self {
+        Self(index, PhantomData)
     }
 
     /// Returns the raw index value.
-    #[inline]
     pub fn index(self) -> usize {
         self.0
     }
 }
 
+impl Copy for HeapId {}
+
+#[expect(
+    clippy::expl_impl_clone_on_copy,
+    reason = "Only untyped IDs can be copied without incrementing the refcount"
+)]
+impl Clone for HeapId {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> fmt::Debug for HeapId<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let index = self.0;
+        f.debug_tuple("HeapId").field(&index).finish()
+    }
+}
+
+impl<T: HeapPayload> HeapId<T> {
+    /// Borrows the identity for GC traversal without transferring the reference.
+    pub(crate) fn untyped(&self) -> HeapId {
+        HeapId::from_index(self.0)
+    }
+
+    pub(crate) fn read<'h>(&self, heap: &HeapReader<'h>) -> HeapObjectRead<'h, T> {
+        heap.read_as(self.untyped())
+            .expect("typed ID must match its heap entry")
+    }
+
+    pub(crate) fn clone_with_heap(&self, heap: &Heap) -> Self {
+        heap.inc_ref(self.untyped());
+        Self(self.0, PhantomData)
+    }
+
+    /// Transfers the owned reference into a Python value.
+    pub(crate) fn into_value(self) -> Value {
+        Value::Ref(self.untyped())
+    }
+}
+
+impl<C: ContainsHeap, T: HeapPayload> DropWithContext<C> for HeapId<T> {
+    fn drop_with(self, ctx: &mut C) {
+        ctx.dec_ref(self.untyped());
+    }
+}
+
 /// The empty tuple is a singleton which is allocated at startup.
-const EMPTY_TUPLE_ID: HeapId = HeapId(0);
+const EMPTY_TUPLE_ID: HeapId = HeapId::from_index(0);
 
 /// Color tag used by the trial-deletion cycle collector (Bacon–Rajan, ECOOP 2001).
 ///
@@ -500,11 +543,15 @@ macro_rules! heap_storage_value {
     };
 }
 
+mod sealed {
+    pub trait Payload {}
+}
+
 /// Maps a concrete Rust payload to its heap representation and typed read variant.
 ///
 /// Implementations are generated from `heap_data::heap_payloads`, keeping each
 /// payload's storage conversion and typed read extraction in the central registry.
-pub(crate) trait HeapPayload: Sized {
+pub(crate) trait HeapPayload: Sized + sealed::Payload {
     /// Wraps this payload in its corresponding `HeapData` variant.
     fn into_heap_data(self) -> HeapData;
 
@@ -539,6 +586,8 @@ macro_rules! define_heap_read_support {
         }
 
         $(
+            impl sealed::Payload for $payload {}
+
             impl HeapPayload for $payload {
                 #[inline]
                 fn into_heap_data(self) -> HeapData {
@@ -571,7 +620,7 @@ crate::heap_data::heap_payloads!(define_heap_read_support);
 /// A newly allocated heap object with its initial owned reference.
 ///
 /// Typed access is created lazily by [`Self::read`], so transferring an allocation
-/// directly into a `Value` or raw ID does not touch the entry's reader count.
+/// directly into a `Value` or typed ID does not touch the entry's reader count.
 #[must_use = "the allocation's initial reference must be transferred"]
 pub struct HeapAllocation<'a, T> {
     id: HeapId,
@@ -597,21 +646,20 @@ impl<'a, T: HeapPayload> HeapAllocation<'a, T> {
 
     /// Transfers the allocation's initial reference into a `Value`.
     pub fn into_value(self) -> Value {
-        Value::Ref(self.into_id())
+        self.into_id().into_value()
     }
 
-    /// Transfers the allocation's initial reference as an owned raw ID.
-    pub fn into_id(mut self) -> HeapId {
-        let id = self.id();
+    /// Transfers the initial reference while retaining its payload type.
+    pub fn into_id(mut self) -> HeapId<T> {
         drop(self.read.take());
-        id
+        HeapId(self.id().index(), PhantomData)
     }
 }
 
 impl<C: ContainsHeap, T> DropWithContext<C> for HeapAllocation<'_, T> {
     fn drop_with(mut self, ctx: &mut C) {
         drop(self.read.take());
-        Value::Ref(self.id).drop_with(ctx);
+        ctx.dec_ref(self.id);
     }
 }
 
@@ -1741,7 +1789,7 @@ impl<'a> HeapReader<'a> {
         //    The linear scan may legitimately encounter freed slots, so we use
         //    `try_entry` to skip them rather than panicking.
         for i in 0..self.heap.entries.len() {
-            let id = HeapId(i);
+            let id = HeapId::from_index(i);
             let ptr = self.read_ptr(id);
             let Some(entry) = ptr.try_entry(self) else {
                 continue;
@@ -2518,6 +2566,7 @@ fn py_dec_ref_ids_for_data(data: &mut HeapData, stack: &mut Vec<HeapId>) {
 #[cfg(all(
     heap_reader_compile_fail_tests,
     not(any(
+        heap_reader_compile_fail_test_typed_heap_id,
         heap_reader_compile_fail_test_mutable_heap_field,
         heap_reader_compile_fail_test_mutable_heap_deref
     ))

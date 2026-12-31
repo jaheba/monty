@@ -52,6 +52,7 @@ mod virtual_path;
 #[cfg(all(
     heap_reader_compile_fail_tests,
     any(
+        heap_reader_compile_fail_test_typed_heap_id,
         heap_reader_compile_fail_test_mutable_heap_field,
         heap_reader_compile_fail_test_mutable_heap_deref
     )

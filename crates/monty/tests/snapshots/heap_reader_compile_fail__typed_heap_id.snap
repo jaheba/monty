@@ -1,0 +1,25 @@
+---
+source: crates/monty/tests/heap_reader_compile_fail.rs
+expression: actual
+---
+error[E0308]: mismatched types
+  --> crates/monty/src/../tests/heap_reader_compile_fail_cases/arena.rs:24:27
+   |
+24 |     let _: HeapId<List> = HeapId::from_index(0);
+   |            ------------   ^^^^^^^^^^^^^^^^^^^^^ expected `HeapId<List>`, found `HeapId`
+   |            |
+   |            expected due to this
+   |
+   = note: expected struct `HeapId<list::List>`
+              found struct `HeapId<()>`
+error[E0308]: mismatched types
+  --> crates/monty/src/../tests/heap_reader_compile_fail_cases/arena.rs:25:27
+   |
+25 |     let _: HeapId<List> = reader.allocate_as(Bytes::new(vec![])).into_id();
+   |            ------------   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `HeapId<List>`, found `HeapId<Bytes>`
+   |            |
+   |            expected due to this
+   |
+   = note: expected struct `HeapId<list::List>`
+              found struct `HeapId<types::bytes::Bytes>`
+For more information about this error, try `rustc --explain E0308`.

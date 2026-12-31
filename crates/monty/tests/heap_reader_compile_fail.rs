@@ -122,6 +122,11 @@ fn check_compile_fail(test_name: &str) {
 }
 
 #[test]
+fn typed_heap_id() {
+    check_compile_fail("typed_heap_id");
+}
+
+#[test]
 fn mutable_heap_field() {
     check_compile_fail("mutable_heap_field");
 }
