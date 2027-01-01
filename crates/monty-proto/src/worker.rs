@@ -24,7 +24,7 @@ use std::{
 };
 
 use monty::{
-    CheckedSource, Dump, MontyRepl, ReplProgress, ReplStartError, Session, SessionRef, dump,
+    CheckedSource, Dump, ImportPrelude, MontyRepl, ReplProgress, ReplStartError, Session, SessionRef, dump,
     type_check_nesting_exception,
 };
 use monty_type_checking::{
@@ -247,6 +247,8 @@ struct PendingFeed {
 #[expect(clippy::struct_excessive_bools, reason = "independent session and worker flags")]
 pub struct Worker {
     state: SessionState,
+    /// Compiled before the worker records its memory baseline. Never holds session data.
+    import_prelude: ImportPrelude,
     /// Script name of the current session (used for error and type-check
     /// diagnostics).
     script_name: String,
@@ -290,6 +292,7 @@ impl Default for Worker {
     fn default() -> Self {
         Self {
             state: SessionState::Configured(None),
+            import_prelude: ImportPrelude::default(),
             script_name: String::new(),
             type_checker: None,
             warm_checker: None,
@@ -727,34 +730,33 @@ impl Worker {
             // Not on the wire: every host gets the default.
             source_scan_threshold: SOURCE_SCAN_THRESHOLD,
         };
-        let mut repl = MontyRepl::new(
-            &self.script_name,
-            ResourceTracker::new(limits).with_execution_clock(
-                pb::ExecutionClock::try_from(execution_clock.unwrap_or_default())
-                    .expect("validated clock")
-                    .into(),
-            ),
-            options,
-        )
-        .with_os_policy(self.os_policy.clone());
-        repl.set_legacy_binary_writes(self.legacy_binary_writes);
-        // Lazy imports bind the names without loading a module, so the prelude cannot suspend or print.
-        // It runs unnumbered, so the first fed snippet is still `<python-input-0>`.
-        let prelude = if import_prelude {
-            repl.feed_run_unnumbered(
+        let tracker = ResourceTracker::new(limits).with_execution_clock(
+            pb::ExecutionClock::try_from(execution_clock.unwrap_or_default())
+                .expect("validated clock")
+                .into(),
+        );
+        let (mut repl, prelude) = if !import_prelude {
+            (MontyRepl::new(&self.script_name, tracker, options), Ok(()))
+        } else if IMPORT_PRELUDE_MODULES.iter().any(|&name| host_names.contains(name)) {
+            // Only a session whose stubs shadow a prelude name needs a different program.
+            let mut repl = MontyRepl::new(&self.script_name, tracker, options);
+            let result = repl.feed_run_unnumbered(
                 &prelude_source("lazy import"),
                 "<import-prelude>",
                 NamedValues::default(),
                 PrintWriter::Disabled,
-            )
+            );
+            (repl, result.map(|_| ()))
         } else {
-            Ok(MontyObject::none())
+            match self.import_prelude.new_repl(&self.script_name, tracker, options) {
+                Ok(repl) => (repl, Ok(())),
+                Err(err) => (err.repl, Err(err.error)),
+            }
         };
+        repl.set_os_policy(self.os_policy.clone());
+        repl.set_legacy_binary_writes(self.legacy_binary_writes);
         self.state = SessionState::Ready(Box::new(repl));
-        match prelude {
-            Ok(_) => Ok(()),
-            Err(exc) => Err(Box::new(error_event_from(&exc))),
-        }
+        prelude.map_err(|exc| Box::new(error_event_from(&exc)))
     }
 
     /// Checks source nesting and requests missing host stubs before starting a feed.

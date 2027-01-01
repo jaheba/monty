@@ -697,14 +697,15 @@ fn turn_events_carry_the_suspension_budget() {
 // ---------------------------------------------------------------------------
 
 fn configure(worker: &mut Worker, type_check: bool) {
-    configure_with_prelude(worker, type_check, false);
+    configure_with_prelude(worker, type_check, false, None);
 }
 
 /// [`configure`] with `Configure.import_prelude`, which pool clients set by default.
-fn configure_with_prelude(worker: &mut Worker, type_check: bool, import_prelude: bool) {
+fn configure_with_prelude(worker: &mut Worker, type_check: bool, import_prelude: bool, stubs: Option<&str>) {
     let request = frame_request(pb::client_request::Kind::Configure(pb::Configure {
         script_name: "main.py".to_owned(),
         type_check,
+        type_check_stubs: stubs.map(str::to_owned),
         import_prelude,
         type_check_format: pb::TypeCheckFormat::Concise.into(),
         monty_version: MONTY_VERSION.to_owned(),
@@ -1080,7 +1081,7 @@ fn a_repeated_import_rebinds_its_name() {
 #[test]
 fn the_import_prelude_binds_lazy_modules() {
     let mut worker = Worker::default();
-    configure_with_prelude(&mut worker, true, true);
+    configure_with_prelude(&mut worker, true, true, None);
     let (_, event) = feed(
         &mut worker,
         "import sys\n'json' in sys.modules, 'json' in sys.lazy_modules",
@@ -1101,6 +1102,37 @@ fn the_import_prelude_binds_lazy_modules() {
     // a later binding shadows the prelude's, for the checker as at runtime
     let (_, event) = feed(&mut worker, "json = 5\njson + 1");
     assert_eq!(expect_complete(event), MontyObject::int(6));
+}
+
+/// A reset discards the previous bindings and resolved modules, even when the worker reuses the prelude.
+#[test]
+fn import_prelude_is_fresh_after_reset() {
+    let mut worker = Worker::default();
+    configure_with_prelude(&mut worker, false, true, None);
+    let (_, event) = feed(&mut worker, "x = json.loads('42')\njson = None\nx");
+    assert_eq!(expect_complete(event), MontyObject::int(42));
+
+    let request = frame_request(pb::client_request::Kind::Reset(pb::Reset {}));
+    let (bytes, _) = dispatch_frame(&mut worker, &request);
+    assert!(matches!(split_turn(&bytes).1, pb::worker_event::Kind::Ok(_)));
+    configure_with_prelude(&mut worker, false, true, None);
+    let (_, event) = feed(
+        &mut worker,
+        "import sys\n'json' in sys.lazy_modules and json.loads('3')",
+    );
+    assert_eq!(expect_complete(event), MontyObject::int(3));
+}
+
+/// The checker and interpreter must both leave a host's prelude name unbound.
+#[test]
+fn host_stub_shadows_a_precompiled_import() {
+    let mut worker = Worker::default();
+    configure_with_prelude(&mut worker, true, true, Some("json: int"));
+    let (_, event) = feed(&mut worker, "math.sqrt(json + 1)");
+    let pb::worker_event::Kind::NameLookup(lookup) = event else {
+        panic!("expected host lookup, got {event:?}")
+    };
+    assert_eq!(lookup.name, "json");
 }
 
 /// An older client omits `Configure.import_prelude`, so its sessions keep explicit imports.

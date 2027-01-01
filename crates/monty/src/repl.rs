@@ -15,8 +15,8 @@ use std::{mem, sync::Arc};
 
 use ahash::AHashMap;
 use monty_types::{
-    CallArgs, ExcType, MontyException, MontyObject, MontyUuid, NamedValues, OsFunctionCall, OsPolicy, PrintWriter,
-    ResourceTracker, SOURCE_SCAN_THRESHOLD, SourceRange,
+    CallArgs, ExcType, IMPORT_PRELUDE_MODULES, MontyException, MontyObject, MontyUuid, NamedValues, OsFunctionCall,
+    OsPolicy, PrintWriter, ResourceTracker, SOURCE_SCAN_THRESHOLD, SourceRange,
     unstable::{self, MontyGraph, NodeId},
 };
 use ruff_python_ast::token::TokenKind;
@@ -54,6 +54,50 @@ const _: () = {
     assert_send::<ReplNameLookup>();
     assert_send::<ReplResolveFutures>();
 };
+
+/// The worker's fixed lazy imports, compiled once before any session starts.
+/// Each new REPL gets its own compiler tables and runs the imports on its own heap.
+pub struct ImportPrelude(Box<Executor>);
+
+impl Default for ImportPrelude {
+    fn default() -> Self {
+        let mut source = String::new();
+        for module in IMPORT_PRELUDE_MODULES {
+            source.push_str("lazy import ");
+            source.push_str(module);
+            source.push('\n');
+        }
+        let executor = Executor::new(source, Self::FILENAME, vec![], CompileOptions::default())
+            .expect("the built-in import prelude must compile");
+        Self(Box::new(executor))
+    }
+}
+
+impl ImportPrelude {
+    const FILENAME: &str = "<import-prelude>";
+
+    /// Creates a fresh session with the standard lazy imports, leaving the first snippet numbered zero.
+    ///
+    /// # Errors
+    /// A resource limit can interrupt the prelude. The error retains the session like [`MontyRepl::feed_start`].
+    pub fn new_repl(
+        &self,
+        script_name: &str,
+        tracker: ResourceTracker,
+        options: CompileOptions,
+    ) -> Result<MontyRepl, Box<ReplStartError>> {
+        let mut repl = MontyRepl::new(script_name, tracker, options);
+        let mut executor = (*self.0).clone();
+        // The fixed source has only lazy imports. It cannot assert, suspend or invoke the host.
+        executor.program.script_name = Arc::clone(&repl.script_name);
+        repl.sources
+            .insert(Self::FILENAME.to_owned(), Arc::clone(&executor.program.code));
+        match repl.run_compiled(executor, MontyGraph::new(), &[], PrintWriter::Disabled) {
+            Ok(_) => Ok(repl),
+            Err(error) => Err(Box::new(ReplStartError { repl, error })),
+        }
+    }
+}
 
 /// Stateful REPL session that executes snippets incrementally without replay.
 ///
@@ -413,7 +457,7 @@ impl MontyRepl {
             legacy_binary_writes: self.legacy_binary_writes,
             future_annotations: self.future_annotations,
         };
-        let mut executor = Executor::new_repl_snippet(
+        let executor = Executor::new_repl_snippet(
             code,
             input_script_name,
             &mut self.global_names,
@@ -422,6 +466,17 @@ impl MontyRepl {
             self.options,
             session,
         )?;
+        self.run_compiled(executor, input_values, &input_ids, print)
+    }
+
+    /// Run an admitted snippet, preserving its tables even when execution raises.
+    fn run_compiled(
+        &mut self,
+        mut executor: Executor,
+        input_values: MontyGraph,
+        input_ids: &[NodeId],
+        print: PrintWriter<'_>,
+    ) -> Result<MontyObject, MontyException> {
         self.future_annotations = executor.program.module_code.future_annotations();
 
         self.ensure_globals_size(executor.namespace_size());
@@ -432,7 +487,7 @@ impl MontyRepl {
             |reader, (executor, state, print)| {
                 let mut vm = VM::new(state, &mut executor.tables, &executor.program, reader, print.reborrow());
 
-                inject_inputs_into_vm(&executor.program, input_values, &input_ids, &mut vm)?;
+                inject_inputs_into_vm(&executor.program, input_values, input_ids, &mut vm)?;
                 Ok(Program::run_to_completion(&mut vm))
             },
         );

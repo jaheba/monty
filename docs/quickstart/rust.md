@@ -70,7 +70,8 @@ process is untouched.
 
 A pool session starts with an [import prelude](../limitations/modules.md#import-prelude) that loads common modules
 such as `json` on first use, unless `ReplConfig::import_prelude` is false.
-The in-process interpreter runs no prelude.
+In-process, `MontyRepl::new` starts without a prelude.
+To use the same lazy imports, create one `monty::ImportPrelude::default()` and call its `new_repl` method per session.
 
 ## Running untrusted code with `monty-pool`
 
