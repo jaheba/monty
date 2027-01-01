@@ -23,7 +23,7 @@ use super::{
     },
 };
 use crate::{
-    args::{ArgExprs, CallArg, CallKwarg, Kwarg, Signature},
+    args::{ArgExprs, CallArg, CallKwarg, Kwarg},
     builtins::{Builtins, BuiltinsFunctions},
     exception_private::{ExcType, ExceptionRaise, RunError, SimpleException},
     expressions::{
@@ -1326,23 +1326,12 @@ impl<'a, 'i> Compiler<'a, 'i> {
         }
         resolver.code.emit(Opcode::ReturnValue)?;
         let code = resolver.finish();
-        let mut function = Function::new(
-            *binding,
-            Signature::default(),
-            0,
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            0,
-            false,
-            code,
-        );
-        function.lazy_import = Some(Box::new(LazyImportSpec {
+        let spec = LazyImportSpec {
             module: submodules.last().map_or(module_name, |submodule| submodule.path),
             attribute,
             binds_root,
-        }));
+        };
+        let function = Function::lazy_resolver(*binding, spec, code);
         let id = self.interns.push_function(function);
 
         self.code.set_location(position, None);

@@ -11,7 +11,8 @@ use std::{env, fs, path::PathBuf, thread, time::Duration};
 use insta::assert_snapshot;
 use monty::{DUMP_VERSION, Dump, MontyRepl, MontyRun, ReplProgress, Session, SessionRef, dump};
 use monty_types::{
-    CompileOptions, ExecutionClock, MontyObject, MontyType, NameLookupResult, PrintWriter, ResourceTracker,
+    CompileOptions, ExecutionClock, IMPORT_PRELUDE_MODULES, MontyObject, MontyType, NameLookupResult, PrintWriter,
+    ResourceTracker,
 };
 use serde::{Deserialize, Serialize};
 
@@ -360,6 +361,54 @@ fn check_fixture(bytes: &[u8]) {
         checked,
         MontyObject::tuple(vec![MontyObject::int(42), MontyObject::int(13)])
     );
+}
+
+/// Include source and pending targets in the size budget, but exclude the fixed session overhead.
+#[test]
+fn lazy_imports_dump_compactly_and_keep_their_bindings() {
+    let mut repl = MontyRepl::new("main.py", ResourceTracker::default(), CompileOptions::default());
+    let empty = dump("main.py", None, &[], SessionRef::Idle(&repl)).unwrap().len();
+    let imports = IMPORT_PRELUDE_MODULES.join(", ");
+    repl.feed_run(&format!("lazy import {imports}"), vec![], PrintWriter::Disabled)
+        .unwrap();
+    let bytes = dump("main.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    // A full resolver function alone used to take over 140 bytes per import.
+    let growth = bytes.len() - empty;
+    assert!(
+        growth < 80 * IMPORT_PRELUDE_MODULES.len(),
+        "lazy imports added {growth} bytes"
+    );
+
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected idle session");
+    };
+    restored
+        .feed_run("saved = math\njson = 42\ndel random", vec![], PrintWriter::Disabled)
+        .unwrap();
+    let bytes = dump("main.py", None, &[], SessionRef::Idle(&restored)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected idle session");
+    };
+    restored
+        .feed_run(
+            r"
+import sys
+assert math is saved
+assert json == 42
+try:
+    random
+except NameError:
+    pass
+else:
+    raise AssertionError('deleted import was restored')
+assert 're' in sys.lazy_modules
+assert re.fullmatch('a', 'a')
+assert 're' not in sys.lazy_modules
+",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
 }
 
 /// v1.8.0-beta.2 compiled `legacy` with the three original attribute call opcodes.

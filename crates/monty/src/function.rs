@@ -4,13 +4,23 @@ use std::{
     fmt::{self, Write},
 };
 
+use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{
+        MapAccess, SeqAccess, Visitor,
+        value::{MapAccessDeserializer, SeqAccessDeserializer},
+    },
+};
+use serde_bytes::{ByteBuf, Bytes};
+
 use crate::{
     args::Signature,
     bytecode::{Code, VM},
-    expressions::Identifier,
+    expressions::{Identifier, NameScope},
     heap::{HeapData, HeapId},
     intern::{FunctionId, Interns, StaticStrings, StringId},
     namespace::NamespaceId,
+    parse::CodeRange,
     value::Value,
 };
 
@@ -57,7 +67,9 @@ pub(crate) struct LazyImportSpec {
 ///   installed at call time (parallel to `free_var_enclosing_slots`).
 /// - `cell_var_slots[i]`: slot in this frame for an owned cell (a local captured
 ///   by a nested function); a fresh cell is created there at call time.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+// Keep the derived map codec for ordinary functions and older lazy resolvers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub(crate) struct Function {
     /// The function name (used for error messages and repr).
     #[serde(rename = "N")]
@@ -177,6 +189,24 @@ impl Function {
             lazy_import: None,
             code,
         }
+    }
+
+    /// The compiler and dump loader give lazy resolvers the same empty call signature and frame layout.
+    pub(crate) fn lazy_resolver(name: Identifier, spec: LazyImportSpec, code: Code) -> Self {
+        let mut function = Self::new(
+            name,
+            Signature::default(),
+            0,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            0,
+            false,
+            code,
+        );
+        function.lazy_import = Some(Box::new(spec));
+        function
     }
 
     /// Marks the function as a generator, so a call creates a `Generator`.
@@ -308,5 +338,80 @@ pub(crate) fn metadata_attr(func_id: FunctionId, globals: Option<HeapId>, attr: 
             _ => Value::InternString(vm.interns.intern_static(StaticStrings::DunderMain)),
         }),
         _ => None,
+    }
+}
+
+/// A resolver is a CBOR array, distinct from a full function map. Keep its exact instructions:
+/// dotted imports carry additional string IDs and a suspended resolver may have a live instruction offset.
+/// The sole source location is the binding's range. The last field borrows bytes on write and owns them on read.
+#[derive(Serialize, Deserialize)]
+struct DumpedResolver<B>(
+    (StringId, NamespaceId, NameScope),
+    (StringId, u32, u32),
+    (StringId, Option<StringId>, bool),
+    bool,
+    B,
+);
+
+impl Serialize for Function {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if let Some(spec) = &self.lazy_import {
+            let name = self.name;
+            let position = name.position;
+            DumpedResolver(
+                (name.name_id, name.namespace_id(), name.scope),
+                (position.filename, position.start_byte, position.end_byte),
+                (spec.module, spec.attribute, spec.binds_root),
+                self.code.future_annotations(),
+                Bytes::new(self.code.bytecode()),
+            )
+            .serialize(serializer)
+        } else {
+            Self::serialize(self, serializer)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Function {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(FunctionVisitor)
+    }
+}
+
+/// Dispatch on the CBOR shape without buffering the body of ordinary functions.
+struct FunctionVisitor;
+
+impl<'de> Visitor<'de> for FunctionVisitor {
+    type Value = Function;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a function map or lazy import resolver")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Function, A::Error> {
+        Function::deserialize(MapAccessDeserializer::new(map))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Function, A::Error> {
+        let DumpedResolver(
+            (name, slot, scope),
+            (filename, start_byte, end_byte),
+            (module, attribute, binds_root),
+            future_annotations,
+            bytecode,
+        ) = DumpedResolver::<ByteBuf>::deserialize(SeqAccessDeserializer::new(seq))?;
+        let position = CodeRange {
+            filename,
+            start_byte,
+            end_byte,
+        };
+        let binding = Identifier::new_with_scope(name, position, slot, scope);
+        let spec = LazyImportSpec {
+            module,
+            attribute,
+            binds_root,
+        };
+        let code = Code::lazy_resolver(bytecode.into_vec(), position, future_annotations);
+        Ok(Function::lazy_resolver(binding, spec, code))
     }
 }

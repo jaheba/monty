@@ -31,7 +31,14 @@ pub(crate) struct LazyImports {
 /// Declarations that import this module or names from it.
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 struct PendingTargets {
+    #[serde(rename = "M", alias = "module")]
     module: bool,
+    #[serde(
+        rename = "A",
+        alias = "attributes",
+        default,
+        skip_serializing_if = "BTreeSet::is_empty"
+    )]
     attributes: BTreeSet<StringId>,
 }
 

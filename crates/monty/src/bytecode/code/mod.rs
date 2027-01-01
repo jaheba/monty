@@ -86,6 +86,19 @@ impl Code {
         }
     }
 
+    /// A lazy resolver has one source range for all its instructions and no locals,
+    /// constants or exception handlers. See `Compiler::compile_lazy_import`.
+    pub(crate) fn lazy_resolver(bytecode: Vec<u8>, position: CodeRange, future_annotations: bool) -> Self {
+        Self::new(
+            bytecode,
+            Vec::new(),
+            vec![LocationEntry::new(0, position, None)],
+            Vec::new(),
+            Vec::new(),
+        )
+        .with_future_annotations(future_annotations)
+    }
+
     /// Marks a class body whose first local holds the namespace supplied by the metaclass.
     #[must_use]
     pub(crate) fn with_class_namespace(mut self) -> Self {
