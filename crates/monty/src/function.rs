@@ -2,6 +2,7 @@ use std::{
     borrow::Cow,
     cell::OnceCell,
     fmt::{self, Write},
+    ops::Not,
 };
 
 use serde::{
@@ -16,11 +17,10 @@ use serde_bytes::{ByteBuf, Bytes};
 use crate::{
     args::Signature,
     bytecode::{Code, VM},
-    expressions::{Identifier, NameScope},
+    expressions::Identifier,
     heap::{HeapData, HeapId},
     intern::{FunctionId, Interns, StaticStrings, StringId},
     namespace::NamespaceId,
-    parse::CodeRange,
     value::Value,
 };
 
@@ -341,30 +341,37 @@ pub(crate) fn metadata_attr(func_id: FunctionId, globals: Option<HeapId>, attr: 
     }
 }
 
-/// A resolver is a CBOR array, distinct from a full function map. Keep its exact instructions:
-/// dotted imports carry additional string IDs and a suspended resolver may have a live instruction offset.
-/// The sole source location is the binding's range. The last field borrows bytes on write and owns them on read.
+/// Keep the exact instructions because dotted imports carry additional string IDs and
+/// a suspended resolver may have a live instruction offset. The binding holds the sole
+/// source location. Bytecode is borrowed on write and owned on read.
 #[derive(Serialize, Deserialize)]
-struct DumpedResolver<B>(
-    (StringId, NamespaceId, NameScope),
-    (StringId, u32, u32),
-    (StringId, Option<StringId>, bool),
-    bool,
-    B,
-);
+struct DumpedResolver<B> {
+    #[serde(rename = "N")]
+    binding: Identifier,
+    #[serde(rename = "M")]
+    module: StringId,
+    #[serde(rename = "A", default, skip_serializing_if = "Option::is_none")]
+    attribute: Option<StringId>,
+    #[serde(rename = "R", default, skip_serializing_if = "Not::not")]
+    binds_root: bool,
+    #[serde(rename = "U", default, skip_serializing_if = "Not::not")]
+    future_annotations: bool,
+    #[serde(rename = "B")]
+    bytecode: B,
+}
 
 impl Serialize for Function {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if let Some(spec) = &self.lazy_import {
-            let name = self.name;
-            let position = name.position;
-            DumpedResolver(
-                (name.name_id, name.namespace_id(), name.scope),
-                (position.filename, position.start_byte, position.end_byte),
-                (spec.module, spec.attribute, spec.binds_root),
-                self.code.future_annotations(),
-                Bytes::new(self.code.bytecode()),
-            )
+            // A one-element array distinguishes the resolver from a full function map.
+            [DumpedResolver {
+                binding: self.name,
+                module: spec.module,
+                attribute: spec.attribute,
+                binds_root: spec.binds_root,
+                future_annotations: self.code.future_annotations(),
+                bytecode: Bytes::new(self.code.bytecode()),
+            }]
             .serialize(serializer)
         } else {
             Self::serialize(self, serializer)
@@ -393,25 +400,17 @@ impl<'de> Visitor<'de> for FunctionVisitor {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Function, A::Error> {
-        let DumpedResolver(
-            (name, slot, scope),
-            (filename, start_byte, end_byte),
-            (module, attribute, binds_root),
-            future_annotations,
-            bytecode,
-        ) = DumpedResolver::<ByteBuf>::deserialize(SeqAccessDeserializer::new(seq))?;
-        let position = CodeRange {
-            filename,
-            start_byte,
-            end_byte,
-        };
-        let binding = Identifier::new_with_scope(name, position, slot, scope);
+        let [resolver] = <[DumpedResolver<ByteBuf>; 1]>::deserialize(SeqAccessDeserializer::new(seq))?;
         let spec = LazyImportSpec {
-            module,
-            attribute,
-            binds_root,
+            module: resolver.module,
+            attribute: resolver.attribute,
+            binds_root: resolver.binds_root,
         };
-        let code = Code::lazy_resolver(bytecode.into_vec(), position, future_annotations);
-        Ok(Function::lazy_resolver(binding, spec, code))
+        let code = Code::lazy_resolver(
+            resolver.bytecode.into_vec(),
+            resolver.binding.position,
+            resolver.future_annotations,
+        );
+        Ok(Function::lazy_resolver(resolver.binding, spec, code))
     }
 }
