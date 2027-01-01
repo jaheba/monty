@@ -54,7 +54,7 @@ impl FunctionId {
 }
 
 /// A symbol: a unique key with an optional description.
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SymbolInfo {
     /// `Symbol("description")`'s argument, or the well-known name.
     pub description: Option<JsString>,
@@ -198,10 +198,37 @@ impl StaticAtom {
     }
 }
 
+/// The first atoms are identical in every new session. A dump always contains
+/// the complete sequence, so restored sessions need no template.
+#[derive(Default, serde::Deserialize)]
+#[serde(transparent)]
+struct Atoms {
+    #[serde(skip)]
+    base: Option<&'static Interns>,
+    local: Vec<JsString>,
+}
+
+impl serde::Serialize for Atoms {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(Some(self.prefix().len() + self.local.len()))?;
+        for atom in self.prefix().iter().chain(&self.local) {
+            seq.serialize_element(atom)?;
+        }
+        seq.end()
+    }
+}
+
+impl Atoms {
+    fn prefix(&self) -> &[JsString] {
+        self.base.map_or(&[], |base| &base.atoms.local)
+    }
+}
+
 /// The session's interned strings, symbols, compiled functions and fed sources.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Interns {
-    atoms: Vec<JsString>,
+    atoms: Atoms,
     #[serde(skip)]
     atom_ids: AHashMap<JsString, AtomId>,
     symbols: Vec<SymbolInfo>,
@@ -228,6 +255,7 @@ impl Interns {
         self.line_starts = self.sources.iter().map(|source| line_starts(source)).collect();
         self.atom_ids = self
             .atoms
+            .local
             .iter()
             .enumerate()
             .map(|(index, text)| (text.clone(), AtomId(u32::try_from(index).expect("atom count fits u32"))))
@@ -247,7 +275,7 @@ impl Interns {
     /// A table holding the static atoms and well-known symbols.
     pub fn new() -> Self {
         let mut this = Self {
-            atoms: Vec::new(),
+            atoms: Atoms::default(),
             atom_ids: AHashMap::new(),
             symbols: Vec::new(),
             registry: AHashMap::new(),
@@ -272,9 +300,30 @@ impl Interns {
         this
     }
 
+    /// Start with the realm's strings and well-known symbols.
+    pub fn fork_builtins(&'static self) -> Self {
+        Self {
+            atoms: Atoms {
+                base: Some(self),
+                local: Vec::new(),
+            },
+            atom_ids: AHashMap::new(),
+            symbols: self.symbols.clone(),
+            registry: AHashMap::new(),
+            functions: Vec::new(),
+            sources: Vec::new(),
+            source_names: Vec::new(),
+            line_starts: Vec::new(),
+        }
+    }
+
+    fn lookup(&self, text: &JsString) -> Option<&AtomId> {
+        self.atom_ids.get(text).or_else(|| self.atoms.base?.atom_ids.get(text))
+    }
+
     /// Interns `text`, charging a new entry to the tracker.
     pub fn intern(&mut self, text: JsString, tracker: &ResourceTracker) -> Result<AtomId, monty_types::ResourceError> {
-        if let Some(id) = self.atom_ids.get(&text) {
+        if let Some(id) = self.lookup(&text) {
             return Ok(*id);
         }
         // the string is stored twice (table and lookup map) plus the map entry
@@ -285,12 +334,13 @@ impl Interns {
     /// Interns `text` without charging it: the static table and names the
     /// compiler already charged through the source.
     pub fn intern_untracked(&mut self, text: JsString) -> AtomId {
-        if let Some(id) = self.atom_ids.get(&text) {
+        if let Some(id) = self.lookup(&text) {
             return *id;
         }
-        let id = AtomId(u32::try_from(self.atoms.len()).expect("more than 2**32 atoms"));
+        let id =
+            AtomId(u32::try_from(self.atoms.prefix().len() + self.atoms.local.len()).expect("more than 2**32 atoms"));
         self.atom_ids.insert(text.clone(), id);
-        self.atoms.push(text);
+        self.atoms.local.push(text);
         id
     }
 
@@ -302,7 +352,12 @@ impl Interns {
     /// The text of an atom.
     #[inline]
     pub fn atom(&self, id: AtomId) -> &JsString {
-        &self.atoms[id.index()]
+        let base = self.atoms.prefix();
+        if id.index() < base.len() {
+            &base[id.index()]
+        } else {
+            &self.atoms.local[id.index() - base.len()]
+        }
     }
 
     /// Creates a fresh symbol.

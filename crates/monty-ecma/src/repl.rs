@@ -1,7 +1,11 @@
 //! The session API: feed JavaScript snippets one after another into a
 //! persistent heap, realm and script scope.
 
-use std::{error::Error, fmt, sync::Arc};
+use std::{
+    error::Error,
+    fmt, mem,
+    sync::{Arc, LazyLock},
+};
 
 use monty_types::{
     CallArgs, ExcType, ExtFunctionResult, MontyException, MontyObject, NameLookupResult, NamedValues, OsFunctionCall,
@@ -10,14 +14,12 @@ use monty_types::{
 use oxc_allocator::Allocator;
 use serde::{Deserialize, Serialize};
 
-#[cfg(feature = "ref-count-return")]
-use crate::heap::JsHeapData;
 use crate::{
     builtins::{self, console::ConsoleState},
     compile::{CompileTarget, CompiledFeed, compile},
     dialect::Dialect,
     error::Throw,
-    heap::{Heap, HeapId, ObjectClass},
+    heap::{Heap, HeapId, JsHeapData, JsObject, ObjectClass, ObjectData},
     intern::{Interns, StaticAtom},
     parse::parse,
     realm::{ErrorKind, Realm, ScriptScope},
@@ -34,6 +36,69 @@ use crate::{
 
 /// Heap entries reserved up front for the intrinsics.
 const INITIAL_HEAP_CAPACITY: usize = 256;
+
+/// The immutable result of installing builtins, captured before any feed or host input.
+struct InitialRealm {
+    realm: Realm,
+    interns: Interns,
+    objects: Vec<(ObjectData, usize)>,
+}
+
+static INITIAL: LazyLock<InitialRealm> = LazyLock::new(|| {
+    let heap = Heap::new(INITIAL_HEAP_CAPACITY, ResourceTracker::new(ResourceLimits::default()));
+    let mut vm = Vm::new(
+        new_session("main.js", heap, Interns::new(), Realm::placeholder()),
+        PrintWriter::Disabled,
+    );
+    builtins::create_realm(&mut vm);
+    let Session {
+        mut heap,
+        realm,
+        interns,
+        ..
+    } = vm.into_session();
+    // Installation releases temporary references. Clear the resulting cycle
+    // candidates before capturing counts. All builtins must remain live and
+    // densely numbered so a fresh arena reproduces their IDs in order.
+    assert_eq!(heap.collect_cycles(), 0);
+    #[cfg(feature = "ref-count-return")]
+    assert_eq!(heap.entry_count(), heap.size());
+    let objects = (0..heap.size())
+        .map(|index| {
+            let id = HeapId::from_index(index);
+            let count = heap.get_refcount(id);
+            let JsHeapData::Object(JsObject::Owned(data)) =
+                mem::replace(heap.get_mut(id), JsHeapData::Cell(JsValue::Undefined))
+            else {
+                panic!("expected a builtin object")
+            };
+            (*data, count)
+        })
+        .collect();
+    InitialRealm {
+        realm,
+        interns,
+        objects,
+    }
+});
+
+fn new_session(script_name: &str, heap: Heap, interns: Interns, realm: Realm) -> Session {
+    Session {
+        heap,
+        interns,
+        realm,
+        script: ScriptScope::default(),
+        script_name: script_name.to_owned(),
+        dialect: Dialect::from_script_name(script_name),
+        feed_count: 0,
+        random_state: 0,
+        next_call_id: 1,
+        os_policy: OsPolicy::default(),
+        modules: ModuleRegistry::new(),
+        console: ConsoleState::default(),
+        time_origin: None,
+    }
+}
 
 /// A JavaScript session: feed snippets with [`feed`](Self::feed); bindings,
 /// `globalThis` and the heap persist between them.
@@ -259,26 +324,18 @@ impl JsRepl {
 
     /// Creates a session with its intrinsics; `script_name` labels tracebacks.
     pub fn new(script_name: &str, limits: ResourceLimits) -> Result<Self, JsStartError> {
-        let tracker = ResourceTracker::new(limits);
-        let heap = Heap::new(INITIAL_HEAP_CAPACITY, tracker);
-        let session = Session {
-            heap,
-            interns: Interns::new(),
-            realm: Realm::placeholder(),
-            script: ScriptScope::default(),
-            script_name: script_name.to_owned(),
-            dialect: Dialect::from_script_name(script_name),
-            feed_count: 0,
-            random_state: 0,
-            next_call_id: 1,
-            os_policy: OsPolicy::default(),
-            modules: ModuleRegistry::new(),
-            console: ConsoleState::default(),
-            time_origin: None,
-        };
-        let mut vm = Vm::new(session, PrintWriter::Disabled);
-        builtins::create_realm(&mut vm);
-        let session = vm.into_session();
+        let base = &*INITIAL;
+        let heap = Heap::new(base.objects.len(), ResourceTracker::new(limits));
+        // Each entry owns its outgoing edges, even when its payload is shared.
+        // Allocation supplies the first reference. Replay the remaining ones
+        // before any code can run or the collector can inspect this graph.
+        for (data, count) in &base.objects {
+            let id = heap.allocate(JsHeapData::Object(JsObject::Builtin(data)));
+            for _ in 1..*count {
+                heap.inc_ref(id);
+            }
+        }
+        let session = new_session(script_name, heap, base.interns.fork_builtins(), base.realm.clone());
         session
             .heap
             .tracker
@@ -559,4 +616,20 @@ pub(crate) fn exc_type_to_kind(exc_type: ExcType) -> ErrorKind {
         ExcType::AggregateError => ErrorKind::AggregateError,
         _ => ErrorKind::Error,
     }
+}
+
+/// Every reachable builtin must support its first write, including classes
+/// rarely mutated by normal JavaScript. Check the complete initial heap.
+#[test]
+fn detach_all_builtins() {
+    let mut repl = JsRepl::new("test.js", ResourceLimits::default()).unwrap();
+    for index in 0..INITIAL.objects.len() {
+        let id = HeapId::from_index(index);
+        let JsHeapData::Object(object) = repl.session.heap.get_mut(id) else {
+            panic!("expected a builtin")
+        };
+        let _: &mut ObjectData = object;
+    }
+    #[cfg(feature = "ref-count-return")]
+    assert!(repl.leaked_entries().is_empty());
 }

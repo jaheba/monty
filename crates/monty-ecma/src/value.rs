@@ -63,6 +63,11 @@ impl JsValue {
         self.copy_unchecked()
     }
 
+    /// Transfer an existing reference from a static builtin into its session's private object.
+    pub(crate) fn copy_builtin(&'static self) -> Self {
+        self.copy_unchecked()
+    }
+
     /// Bitwise copy; the caller accounts for any reference.
     #[inline]
     fn copy_unchecked(&self) -> Self {

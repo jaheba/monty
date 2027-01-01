@@ -49,6 +49,47 @@ pub(crate) enum JsHeapData {
     Cell(JsValue),
 }
 
+/// Each heap entry owns its references even while the initial object payload
+/// is shared. Only freshly built realms can use the shared representation.
+#[derive(Debug, Deserialize)]
+#[serde(from = "ObjectData")]
+pub(crate) enum JsObject {
+    Owned(Box<ObjectData>),
+    Builtin(&'static ObjectData),
+}
+
+impl From<ObjectData> for JsObject {
+    fn from(data: ObjectData) -> Self {
+        Self::Owned(Box::new(data))
+    }
+}
+
+impl Serialize for JsObject {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.deref().serialize(serializer)
+    }
+}
+
+impl Deref for JsObject {
+    type Target = ObjectData;
+    fn deref(&self) -> &ObjectData {
+        match self {
+            Self::Owned(data) => data,
+            Self::Builtin(data) => data,
+        }
+    }
+}
+
+impl DerefMut for JsObject {
+    fn deref_mut(&mut self) -> &mut ObjectData {
+        if let Self::Builtin(data) = self {
+            *self = Self::Owned(Box::new(data.detach()));
+        }
+        let Self::Owned(data) = self else { unreachable!() };
+        data
+    }
+}
+
 /// A JavaScript object: a prototype link, named properties, a dense element
 /// store and the exotic behaviour its class adds.
 ///
@@ -56,7 +97,7 @@ pub(crate) enum JsHeapData {
 /// integer keys ascending, then string keys in insertion order, then symbols;
 /// `own_keys` computes it from the insertion-ordered map.
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct JsObject {
+pub(crate) struct ObjectData {
     /// `[[Prototype]]`; an owned reference.
     #[serde(rename = "P")]
     pub proto: Option<HeapId>,
@@ -86,14 +127,14 @@ impl JsObject {
 
     /// An empty object of `class` with the given prototype (an owned reference).
     pub fn with_class(proto: Option<HeapId>, class: ObjectClass) -> Self {
-        Self {
+        Self::Owned(Box::new(ObjectData {
             proto,
             props: IndexMap::default(),
             elements: Vec::new(),
             class,
             extensible: true,
             frozen_elements: false,
-        }
+        }))
     }
 
     /// Whether this object is callable.
@@ -123,12 +164,57 @@ impl JsObject {
 
     /// Pushes every owned reference for release.
     fn dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
+        if matches!(self, Self::Builtin(_)) {
+            self.for_each_child(|id| stack.push(id));
+            return;
+        }
         stack.extend(self.proto.take());
         for (_, slot) in self.props.drain(..) {
             slot.dec_ref_ids(stack);
         }
         stack.extend(self.elements.drain(..).filter_map(|value| value.heap_id()));
         self.class.dec_ref_ids(stack);
+    }
+}
+
+impl ObjectData {
+    /// Move the session's references to a private copy without changing counts.
+    fn detach(&'static self) -> Self {
+        let class = match &self.class {
+            ObjectClass::Ordinary => ObjectClass::Ordinary,
+            ObjectClass::Array => ObjectClass::Array,
+            ObjectClass::BoxedNumber(n) => ObjectClass::BoxedNumber(*n),
+            ObjectClass::BoxedBool(b) => ObjectClass::BoxedBool(*b),
+            ObjectClass::BoxedString(s) => ObjectClass::BoxedString(s.clone()),
+            ObjectClass::Function(FunctionObject::Native(f)) => ObjectClass::Function(FunctionObject::Native(*f)),
+            other => panic!("unexpected initial class: {other:?}"),
+        };
+        let props = self
+            .props
+            .iter()
+            .map(|(key, slot)| {
+                let slot = match slot {
+                    Slot::Data { value, flags } => Slot::Data {
+                        value: value.copy_builtin(),
+                        flags: *flags,
+                    },
+                    Slot::Accessor { getter, setter, flags } => Slot::Accessor {
+                        getter: getter.copy_builtin(),
+                        setter: setter.copy_builtin(),
+                        flags: *flags,
+                    },
+                };
+                (*key, slot)
+            })
+            .collect();
+        Self {
+            proto: self.proto,
+            props,
+            class,
+            elements: self.elements.iter().map(JsValue::copy_builtin).collect(),
+            extensible: self.extensible,
+            frozen_elements: self.frozen_elements,
+        }
     }
 }
 
