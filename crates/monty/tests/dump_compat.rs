@@ -372,10 +372,10 @@ fn lazy_imports_dump_compactly_and_keep_their_bindings() {
     repl.feed_run(&format!("lazy import {imports}"), vec![], PrintWriter::Disabled)
         .unwrap();
     let bytes = dump("main.py", None, &[], SessionRef::Idle(&repl)).unwrap();
-    // A full resolver function alone used to take over 140 bytes per import.
+    // This averages 59 bytes per import with resolver tuples and 76 with single-letter field maps.
     let growth = bytes.len() - empty;
     assert!(
-        growth < 80 * IMPORT_PRELUDE_MODULES.len(),
+        growth < 70 * IMPORT_PRELUDE_MODULES.len(),
         "lazy imports added {growth} bytes"
     );
 

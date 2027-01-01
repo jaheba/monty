@@ -2,7 +2,6 @@ use std::{
     borrow::Cow,
     cell::OnceCell,
     fmt::{self, Write},
-    ops::Not,
 };
 
 use serde::{
@@ -21,6 +20,7 @@ use crate::{
     heap::{HeapData, HeapId},
     intern::{FunctionId, Interns, StaticStrings, StringId},
     namespace::NamespaceId,
+    parse::CodeRange,
     value::Value,
 };
 
@@ -344,34 +344,68 @@ pub(crate) fn metadata_attr(func_id: FunctionId, globals: Option<HeapId>, attr: 
 /// Keep the exact instructions because dotted imports carry additional string IDs and
 /// a suspended resolver may have a live instruction offset. The binding holds the sole
 /// source location. Bytecode is borrowed on write and owned on read.
-#[derive(Serialize, Deserialize)]
 struct DumpedResolver<B> {
-    #[serde(rename = "N")]
     binding: Identifier,
-    #[serde(rename = "M")]
     module: StringId,
-    #[serde(rename = "A", default, skip_serializing_if = "Option::is_none")]
     attribute: Option<StringId>,
-    #[serde(rename = "R", default, skip_serializing_if = "Not::not")]
     binds_root: bool,
-    #[serde(rename = "U", default, skip_serializing_if = "Not::not")]
     future_annotations: bool,
-    #[serde(rename = "B")]
     bytecode: B,
+}
+
+// A tuple distinguishes resolvers from full function maps. Its first three elements
+// group the binding, source range and import target in the original dump order.
+impl<B: Serialize> Serialize for DumpedResolver<B> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let binding = self.binding;
+        let position = binding.position;
+        (
+            (binding.name_id, binding.namespace_id(), binding.scope),
+            (position.filename, position.start_byte, position.end_byte),
+            (self.module, self.attribute, self.binds_root),
+            self.future_annotations,
+            &self.bytecode,
+        )
+            .serialize(serializer)
+    }
+}
+
+impl<'de, B: Deserialize<'de>> Deserialize<'de> for DumpedResolver<B> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let (
+            (name, slot, scope),
+            (filename, start_byte, end_byte),
+            (module, attribute, binds_root),
+            future_annotations,
+            bytecode,
+        ) = Deserialize::deserialize(deserializer)?;
+        let position = CodeRange {
+            filename,
+            start_byte,
+            end_byte,
+        };
+        Ok(Self {
+            binding: Identifier::new_with_scope(name, position, slot, scope),
+            module,
+            attribute,
+            binds_root,
+            future_annotations,
+            bytecode,
+        })
+    }
 }
 
 impl Serialize for Function {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if let Some(spec) = &self.lazy_import {
-            // A one-element array distinguishes the resolver from a full function map.
-            [DumpedResolver {
+            DumpedResolver {
                 binding: self.name,
                 module: spec.module,
                 attribute: spec.attribute,
                 binds_root: spec.binds_root,
                 future_annotations: self.code.future_annotations(),
                 bytecode: Bytes::new(self.code.bytecode()),
-            }]
+            }
             .serialize(serializer)
         } else {
             Self::serialize(self, serializer)
@@ -400,7 +434,7 @@ impl<'de> Visitor<'de> for FunctionVisitor {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Function, A::Error> {
-        let [resolver] = <[DumpedResolver<ByteBuf>; 1]>::deserialize(SeqAccessDeserializer::new(seq))?;
+        let resolver = DumpedResolver::<ByteBuf>::deserialize(SeqAccessDeserializer::new(seq))?;
         let spec = LazyImportSpec {
             module: resolver.module,
             attribute: resolver.attribute,
