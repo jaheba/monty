@@ -26,10 +26,29 @@ impl Vm<'_> {
                 break;
             };
             match op {
-                Opcode::LoadLocal => {
-                    let value = self.stack[base + u16_at(ip + 1)].clone_with_heap(&self.session.heap);
-                    self.stack.push(value);
-                    ip += 3;
+                Opcode::LoadLocal | Opcode::LoadLocalChecked => {
+                    let slot = u16_at(ip + 1);
+                    let value = &mut self.stack[base + slot];
+                    // Only the slow path needs the name operand to report a TDZ error.
+                    if op == Opcode::LoadLocalChecked && *value == JsValue::Hole {
+                        break;
+                    }
+                    ip += if op == Opcode::LoadLocalChecked { 5 } else { 3 };
+                    // A discarded ++/-- loads, updates and stores the same local. Keep
+                    // numbers in their slot unless a checkpoint falls inside the sequence.
+                    if let JsValue::Number(n) = value
+                        && bytecode.get(ip) == Some(&(Opcode::IncDec as u8))
+                        && bytecode.get(ip + 2) == Some(&(Opcode::StoreLocal as u8))
+                        && u16_at(ip + 3) == slot
+                        && self.ticks < CHECK_INTERVAL - 3
+                    {
+                        *n += f64::from(i8::from_le_bytes([bytecode[ip + 1]]));
+                        self.ticks += 2;
+                        ip += 5;
+                    } else {
+                        let value = value.clone_with_heap(&self.session.heap);
+                        self.stack.push(value);
+                    }
                 }
                 Opcode::StoreLocal => {
                     let value = self.stack.pop().expect("operand stack underflow");
@@ -37,16 +56,19 @@ impl Vm<'_> {
                     old.drop_with(&mut self.session.heap);
                     ip += 3;
                 }
-                Opcode::LoadCell => {
+                Opcode::LoadCell | Opcode::LoadCellChecked => {
                     let JsValue::Ref(cell) = self.stack[base + u16_at(ip + 1)] else {
                         break;
                     };
                     let JsHeapData::Cell(value) = self.session.heap.get(cell) else {
                         break;
                     };
+                    if op == Opcode::LoadCellChecked && *value == JsValue::Hole {
+                        break;
+                    }
                     let value = value.clone_with_heap(&self.session.heap);
                     self.stack.push(value);
-                    ip += 3;
+                    ip += if op == Opcode::LoadCellChecked { 5 } else { 3 };
                 }
                 Opcode::StoreCell => {
                     let JsValue::Ref(cell) = self.stack[base + u16_at(ip + 1)] else {
@@ -129,8 +151,17 @@ impl Vm<'_> {
                         break;
                     };
                     self.stack.pop();
-                    *self.stack.last_mut().expect("operand") = JsValue::Bool(ops::compare_numbers(op, x, y));
+                    let result = ops::compare_numbers(op, x, y);
                     ip += 1;
+                    // Branch on the comparison directly, counting both instructions.
+                    if bytecode.get(ip) == Some(&(Opcode::JumpIfFalse as u8)) && self.ticks < CHECK_INTERVAL - 2 {
+                        self.stack.pop();
+                        let offset = if result { 0 } else { i16_at(ip + 1) };
+                        ip = (ip + 3).wrapping_add_signed(offset);
+                        self.ticks += 1;
+                    } else {
+                        *self.stack.last_mut().expect("operand") = JsValue::Bool(result);
+                    }
                 }
                 Opcode::StrictEq | Opcode::StrictNe => {
                     let rhs = self.stack.pop().expect("operand stack underflow");

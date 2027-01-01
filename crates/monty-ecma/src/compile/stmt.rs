@@ -83,10 +83,7 @@ impl<'c> Compiler<'c> {
     fn compile_statement(&mut self, statement: &'c Statement<'c>, label: Option<&'c str>) -> Result<(), CompileError> {
         self.locate(statement.span());
         match statement {
-            Statement::ExpressionStatement(expression) => {
-                self.compile_expression(&expression.expression)?;
-                self.builder().emit(Opcode::Pop)
-            }
+            Statement::ExpressionStatement(expression) => self.compile_discarded(&expression.expression),
             Statement::VariableDeclaration(declaration) => self.compile_variable_declaration(declaration),
             Statement::FunctionDeclaration(_) => Ok(()), // hoisted at scope entry
             Statement::BlockStatement(block) => self.compile_block(block),
@@ -346,8 +343,7 @@ impl<'c> Compiler<'c> {
                 self.builder().emit_u16(Opcode::CopyCell, slot)?;
             }
             if let Some(update) = &statement.update {
-                self.compile_expression(update)?;
-                self.builder().emit(Opcode::Pop)?;
+                self.compile_discarded(update)?;
             }
             self.builder().emit_jump_to(Opcode::Jump, top)?;
         }

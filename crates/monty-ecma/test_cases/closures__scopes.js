@@ -96,3 +96,42 @@ try {
 } catch (e) {
   console.log(e.constructor.name, e.message);
 }
+
+// === Checked reads before and after a local or captured binding is initialized ===
+function checkedReads() {
+  const read = () => captured;
+  try {
+    local++;
+  } catch (e) {
+    console.log(e.constructor.name, e.message);
+  }
+  try {
+    read();
+  } catch (e) {
+    console.log(e.constructor.name, e.message);
+  }
+  let local = { valueOf: () => 40 };
+  const captured = { answer: 42 };
+  local++;
+  local += 1;
+  console.log(local, read() === captured);
+}
+checkedReads();
+
+// === Discarded and observed updates share the same loop ===
+function updates() {
+  let total = 0;
+  for (let i = 1024; i > 0; --i) {
+    if (i <= 500) total += i;
+    else total -= i;
+  }
+  const old = total++;
+  console.log(old, ++total, total);
+  const fixed = 1;
+  try {
+    fixed++;
+  } catch (e) {
+    console.log(e.constructor.name, e.message);
+  }
+}
+updates();

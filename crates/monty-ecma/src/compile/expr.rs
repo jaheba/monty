@@ -33,6 +33,44 @@ pub(super) enum Member {
 }
 
 impl<'c> Compiler<'c> {
+    /// Discarded updates need no result copy. The initial local load already
+    /// checked for the temporal dead zone, and the slot cannot become uninitialized.
+    pub(super) fn compile_discarded(&mut self, expr: &'c Expression<'c>) -> Result<(), CompileError> {
+        if let Expression::UpdateExpression(update) = expr
+            && let SimpleAssignmentTarget::AssignmentTargetIdentifier(ident) = &update.argument
+            && let resolved = self.resolve_reference(ident)?
+            && let Place::Local(slot) = resolved.place
+            && !resolved.is_const
+        {
+            self.locate(update.span);
+            self.emit_load(resolved)?;
+            let delta = if update.operator == UpdateOperator::Increment {
+                1
+            } else {
+                -1
+            };
+            self.builder().emit_i8(Opcode::IncDec, delta)?;
+            return self.builder().emit_u16(Opcode::StoreLocal, slot);
+        }
+        if let Expression::AssignmentExpression(assignment) = expr
+            && !assignment.operator.is_assign()
+            && !assignment.operator.is_logical()
+            && let AssignmentTarget::AssignmentTargetIdentifier(ident) = &assignment.left
+            && let resolved = self.resolve_reference(ident)?
+            && let Place::Local(slot) = resolved.place
+            && !resolved.is_const
+        {
+            self.locate(assignment.span);
+            self.emit_load(resolved)?;
+            self.compile_expression(&assignment.right)?;
+            self.locate(assignment.span);
+            self.builder().emit(compound_opcode(assignment.operator))?;
+            return self.builder().emit_u16(Opcode::StoreLocal, slot);
+        }
+        self.compile_expression(expr)?;
+        self.builder().emit(Opcode::Pop)
+    }
+
     /// Compiles `expr`, leaving its value.
     pub(super) fn compile_expression(&mut self, expr: &'c Expression<'c>) -> Result<(), CompileError> {
         self.compile_expression_named(expr, None)
