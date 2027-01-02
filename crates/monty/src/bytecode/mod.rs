@@ -13,6 +13,7 @@
 //! - `vm` - Virtual machine for bytecode execution
 
 mod builder;
+mod callback;
 mod code;
 mod compiler;
 mod op;

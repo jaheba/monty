@@ -9,7 +9,7 @@ use super::{
     BytesId, FILE_SOURCE_ID_BASE, FileSource, InternedString, Interns, LongIntId, SOURCE_ID_BASE, StaticStrings,
     StringId, next_string_id,
 };
-use crate::{function::Function, hash::WithHash};
+use crate::{frozen::FrozenFunction, function::Function, hash::WithHash};
 
 /// Compilation tables with final IDs assigned before execution.
 /// Existing sessions use a private overlay so rejection retains no products.
@@ -18,6 +18,8 @@ use crate::{function::Function, hash::WithHash};
 pub(crate) struct CompileInterns<'i> {
     base: &'i Interns,
     pending: Option<PendingInterns>,
+    /// Only internal Python bodies may request specialized loop metadata.
+    pub(crate) frozen: Option<FrozenFunction>,
 }
 
 /// An unpublished suffix of a session's tables, discarded unless compilation commits.
@@ -40,6 +42,7 @@ impl<'i> CompileInterns<'i> {
         Self {
             base,
             pending: Some(PendingInterns::default()),
+            frozen: None,
         }
     }
 
@@ -47,7 +50,11 @@ impl<'i> CompileInterns<'i> {
     /// Unlike `new`, this does not roll back; it is only for a fresh program, not a REPL feed.
     pub(crate) fn direct(base: &'i mut Interns) -> Self {
         assert!(!base.compiling.replace(true), "overlapping compilations");
-        Self { base, pending: None }
+        Self {
+            base,
+            pending: None,
+            frozen: None,
+        }
     }
 
     /// Publishes an overlay in provisional-ID order; direct compilation is already published.

@@ -13,7 +13,9 @@ use monty_types::{InvalidInputError, MontyException, ResourceError, ResourceTrac
 use smallvec::smallvec;
 
 use super::{
-    AwaitResult, CallFrame, FrameExit, Opcode, VM, frame_code, function_namespace,
+    AwaitResult, CallFrame, FrameExit, Opcode, VM,
+    callback::CallbackState,
+    frame_code, function_namespace,
     recursion::{frame_recursion_depth, frozen_frame_depth},
     stack_index,
 };
@@ -1208,6 +1210,7 @@ impl<'h> VM<'h> {
                         call_offset: sf.call_offset,
                         should_return: false,
                         is_parked: false,
+                        callback: CallbackState::Unchecked,
                         namespace: sf.namespace,
                         is_initializer: sf.is_initializer,
                         result: sf.result,

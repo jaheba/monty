@@ -3127,6 +3127,9 @@ impl<'a, 'i> Compiler<'a, 'i> {
             self.code.patch_jump(break_jump)?;
         }
 
+        if let Some(kind) = self.interns.frozen {
+            self.code.record_callback_loop(kind, loop_start);
+        }
         Ok(())
     }
 

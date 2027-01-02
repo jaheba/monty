@@ -162,6 +162,9 @@ impl FrozenFunction {
     /// The caller publishes the overlay before installing its frame.
     fn compile(self, interns: &Interns) -> RunResult<(FunctionId, CompileInterns<'_>)> {
         let mut overlay = CompileInterns::new(interns);
+        if matches!(self, Self::FunctoolsReduce | Self::FilterNext) {
+            overlay.frozen = Some(self);
+        }
         let index = overlay.functions_len();
         let source = match self {
             Self::MetaclassNew => type_::METACLASS_NEW_SOURCE,

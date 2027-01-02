@@ -7,6 +7,7 @@ mod async_exec;
 mod attr;
 mod binary;
 mod call;
+mod callback;
 mod collections;
 mod compare;
 mod context_manager;
@@ -34,6 +35,7 @@ use std::{hint::cold_path, mem, sync::Arc};
 
 pub(crate) use attr::PendingLookupEffect;
 pub(crate) use call::CallResult;
+use callback::CallbackState;
 pub(crate) use collections::unpack_exact;
 use exceptions::CaughtException;
 pub(crate) use execution_state::ExecutionState;
@@ -380,6 +382,9 @@ pub struct CallFrame<'code> {
 
     /// Whether this is a non-executing frame parked between active tasks.
     is_parked: bool,
+    /// A frozen loop checks its fixed callable and iterator once. Restored
+    /// frames resume with ordinary dispatch.
+    callback: CallbackState,
 
     /// Where names that are not stack slots resolve; `None` for every
     /// ordinary frame. Owns its dict references: released by
@@ -442,6 +447,7 @@ impl<'code> CallFrame<'code> {
             call_offset: None,
             should_return: false,
             is_parked: false,
+            callback: CallbackState::Unchecked,
             namespace: None,
             is_initializer: false,
             result: FrameResult::Value,
@@ -468,6 +474,7 @@ impl<'code> CallFrame<'code> {
         self.function_id = None;
         self.call_offset = None;
         self.should_return = false;
+        self.callback = CallbackState::Unchecked;
         self.is_parked = true;
         self.is_initializer = false;
         self.result = FrameResult::Value;
@@ -503,6 +510,7 @@ impl<'code> CallFrame<'code> {
             call_offset,
             should_return: false,
             is_parked: false,
+            callback: CallbackState::Unchecked,
             namespace,
             is_initializer: false,
             result: FrameResult::Value,
@@ -1003,6 +1011,7 @@ impl<'h> VM<'h> {
                     call_offset: sf.call_offset,
                     should_return: false,
                     is_parked: false,
+                    callback: CallbackState::Unchecked,
                     namespace: sf.namespace,
                     is_initializer: sf.is_initializer,
                     result: sf.result,
@@ -1990,6 +1999,24 @@ impl<'h> VM<'h> {
                 }
                 // Return
                 Opcode::ReturnValue => {
+                    // A filter can repeat only after a rejection. Leave non-primitive
+                    // truth tests to the frozen function because they can suspend.
+                    if self.frozen_frame_depth != 0
+                        && let Some(caller) = self.suspended_frames.last()
+                        && caller.callback != CallbackState::Ineligible
+                        && let Some(plan) = caller.code.callback_loop.as_deref()
+                        && caller.ip == plan.resume
+                        && (plan.accumulator.is_some() || matches!(self.peek(), Value::Bool(false) | Value::Int(0)))
+                    {
+                        match self.repeat_callback(plan) {
+                            Ok(true) => continue,
+                            Ok(false) => {}
+                            Err(error) => {
+                                catch!(self, error);
+                                continue;
+                            }
+                        }
+                    }
                     let value = self.pop();
                     if !self.current_frame.generator.is_plain() {
                         if self.current_frame.generator.is_generator() {
@@ -2639,7 +2666,9 @@ impl<'h> VM<'h> {
     ///
     /// Returns `true` if this frame indicated evaluation should stop when popped.
     pub(super) fn pop_frame(&mut self) -> bool {
-        let is_frozen = self.current_frame_is_frozen();
+        // The common case has no frozen ancestor. It needs neither a callback
+        // check nor a search through the session's frozen function registry.
+        let is_frozen = self.frozen_frame_depth != 0 && self.current_frame_is_frozen();
         let caller = self.suspended_frames.pop().expect("cannot pop the root frame");
         let frame = mem::replace(&mut self.current_frame, caller);
         let should_return = frame.should_return;

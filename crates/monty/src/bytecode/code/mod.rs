@@ -8,6 +8,7 @@ mod location_table;
 
 use std::ops::Not;
 
+use super::callback::CallbackLoop;
 use crate::{intern::StringId, parse::CodeRange, value::Value};
 
 /// Compiled bytecode for a function or module.
@@ -16,6 +17,10 @@ use crate::{intern::StringId, parse::CodeRange, value::Value};
 /// Each function has its own Code object; module-level code also gets one.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Code {
+    /// Derived only when compiling a frozen loop. Restored functions retain
+    /// their captured bytecode and use ordinary calls.
+    #[serde(skip)]
+    pub(in crate::bytecode) callback_loop: Option<Box<CallbackLoop>>,
     /// Variable-width instructions, addressed by body-relative offsets.
     #[serde(with = "serde_bytes")]
     #[serde(rename = "B")]
@@ -76,6 +81,7 @@ impl Code {
         local_names: Vec<StringId>,
     ) -> Self {
         Self {
+            callback_loop: None,
             bytecode,
             constants,
             location_table,
@@ -169,6 +175,7 @@ impl Clone for Code {
     /// Constants are immediates, so copying compiled code needs no heap references.
     fn clone(&self) -> Self {
         Self {
+            callback_loop: self.callback_loop.clone(),
             bytecode: self.bytecode.clone(),
             constants: self.constants.iter().map(Value::copy_immediate).collect(),
             location_table: self.location_table.clone(),

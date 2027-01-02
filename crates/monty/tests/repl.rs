@@ -1523,6 +1523,113 @@ fn repl_suspendable_strict_map_host_exhaustion() {
     }
 }
 
+/// Suspend in both loops after several callbacks. The accumulator, iterator,
+/// predicate argument and enclosing reducer must all survive the same dump.
+#[test]
+fn repl_frozen_nested_callbacks_survive_dump() {
+    let (repl, _) = init_repl(
+        r"
+import functools
+def accept(item):
+    if item == 5:
+        ext_fn('filter', item)
+    return item == 7
+
+def combine(acc, x):
+    if x == 4:
+        acc.append(next(filter(accept, range(10))))
+        ext_fn('reduce', x, sum(acc))
+    acc.append(x)
+    return acc
+",
+    );
+    let progress = repl
+        .feed_start(
+            "sum(functools.reduce(combine, range(10), []))",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    let (_, value) = resume_iteration_events(progress, [("filter", vec![5]), ("reduce", vec![4, 13])]);
+    assert_eq!(value, MontyObject::int(52));
+}
+
+/// A predicate can switch from immediate false results to a suspending truth test.
+#[test]
+fn repl_frozen_filter_resumes_truth_after_rejections() {
+    let (repl, _) = init_repl(
+        r"
+class Match:
+    def __bool__(self):
+        ext_fn('truth')
+        return True
+
+def accept(item):
+    return Match() if item == 5 else False
+",
+    );
+    let progress = repl
+        .feed_start("next(filter(accept, range(10)))", vec![], PrintWriter::Disabled)
+        .unwrap();
+    let (_, value) = resume_iteration_events(progress, [("truth", vec![])]);
+    assert_eq!(value, MontyObject::int(5));
+}
+
+/// A restarted callback has fresh locals, even if a previous iteration
+/// assigned its parameters and retained a heap object in another slot.
+#[test]
+fn repl_frozen_callback_locals_are_fresh() {
+    let (mut repl, _) = init_repl(
+        r"
+import functools
+def combine(acc, x):
+    if x == 0:
+        local = [42]
+        x = 9
+        return x
+    return acc + local[0]
+",
+    );
+    let err = feed_run_print(&mut repl, "functools.reduce(combine, range(4), 0)").unwrap_err();
+    assert_eq!(err.exc_type(), ExcType::UnboundLocalError);
+    assert_eq!(feed_run_print(&mut repl, "1 + 1").unwrap(), MontyObject::int(2));
+}
+
+/// Iterator errors belong to next() in the frozen caller. StopIteration
+/// raised by the callback itself must propagate past the reduce handler.
+#[test]
+fn repl_frozen_callback_exceptions() {
+    let (_, value) = init_repl(
+        r"
+import functools
+items = {0: 0, 1: 1, 2: 2}
+def mutate(acc, x):
+    if x == 1:
+        items[3] = 3
+    return acc + x
+try:
+    functools.reduce(mutate, items, 0)
+except RuntimeError as exc:
+    assert str(exc) == 'dictionary changed size during iteration'
+else:
+    assert False
+
+def stop(acc, x):
+    if x == 3:
+        raise StopIteration('from callback')
+    return acc + x
+try:
+    functools.reduce(stop, range(6), 0)
+except StopIteration as exc:
+    assert str(exc) == 'from callback'
+else:
+    assert False
+42
+",
+    );
+    assert_eq!(value, MontyObject::int(42));
+}
+
 /// Reduce can suspend during acquisition, initial seeding, later advancement, and callbacks.
 #[test]
 fn repl_frozen_reduce_iterator_survives_dumps() {

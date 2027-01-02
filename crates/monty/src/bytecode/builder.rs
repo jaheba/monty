@@ -4,11 +4,12 @@
 //! forward jumps with patching, and tracking source locations for tracebacks.
 
 use super::{
+    callback::CallbackLoop,
     code::{Code, ExceptionEntry, HandlerKind, LocationEntry},
     compiler::CompileError,
     op::{Opcode, Operand},
 };
-use crate::{intern::StringId, parse::CodeRange, value::Value};
+use crate::{frozen::FrozenFunction, intern::StringId, parse::CodeRange, value::Value};
 
 /// Builder for emitting bytecode during compilation.
 ///
@@ -19,6 +20,8 @@ use crate::{intern::StringId, parse::CodeRange, value::Value};
 /// no bytes are written and no work is done.
 #[derive(Debug, Default)]
 pub struct CodeBuilder {
+    /// Optional fast path for a loop in a trusted frozen function.
+    callback_loop: Option<Box<CallbackLoop>>,
     /// The bytecode being built.
     bytecode: Vec<u8>,
 
@@ -456,18 +459,29 @@ impl CodeBuilder {
         self.current_stack_depth.is_none()
     }
 
+    /// Record the loop after all its forward jumps have been patched.
+    pub(super) fn record_callback_loop(&mut self, kind: FrozenFunction, start: JumpTarget) {
+        if let Some(header) = start.0
+            && header.stack_depth == 0
+        {
+            self.callback_loop = CallbackLoop::compile(kind, &self.bytecode, header.offset.0).map(Box::new);
+        }
+    }
+
     /// Finishes a compiled body, transferring its buffers and metadata to `Code`.
     #[must_use]
     pub fn build(self) -> Code {
         // Unnamed slots use the sentinel understood by local-name lookup.
         let local_names = self.local_names.into_iter().map(Option::unwrap_or_default).collect();
-        Code::new(
+        let mut code = Code::new(
             self.bytecode,
             self.constants,
             self.location_table,
             self.exception_table,
             local_names,
-        )
+        );
+        code.callback_loop = self.callback_loop;
+        code
     }
 
     /// Records the current location in the location table if set and not
